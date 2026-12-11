@@ -140,9 +140,9 @@ class WhisperEncoderSubmodule(NodeSubmodule):
         ).to(device=encoder.conv1.weight.device, dtype=torch.float32)  # float32 even under a bf16 default dtype
 
     def _mel(self, audio: torch.Tensor) -> torch.Tensor:
-        """The spectrogram in float32 whatever dtype the engine cast this
-        module to (it casts submodules to the compute dtype after they are
-        built; a bf16 STFT would not match the reference features)."""
+        """The spectrogram in float32 (a bf16 STFT would not match the
+        reference features). The node's precision policy keeps ``log_mel``
+        fp32; this covers a caller that cast the whole module."""
         if self.log_mel.window.dtype != torch.float32:
             self.log_mel.float()
         return self.log_mel(audio)
@@ -177,7 +177,10 @@ class WhisperEncoderSubmodule(NodeSubmodule):
         inputs: NameToTensorList,
         **kwargs,
     ) -> NodeInputs:
-        audio = inputs["audio"][0].reshape(-1).to(device=self.get_device(), dtype=torch.float32)
+        # The samples arrive in pageable host memory, whose copy would wait out
+        # the work queued on the stream (the step in flight); through pinned
+        # memory it queues behind that work instead.
+        audio = to_device_nonblocking(inputs["audio"][0].reshape(-1), self.get_device()).float()
         audio = self.log_mel.pad_or_trim(audio)  # zero-pad to the 30 s window
         return NodeInputs(tensor_inputs={"audio": audio}, input_seq_len=1)
 

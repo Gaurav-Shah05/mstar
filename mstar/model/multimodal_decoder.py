@@ -19,8 +19,9 @@ Not in ``multimodal.py``: ``mstar.model.base`` imports that module, so a
 """
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, NamedTuple
@@ -29,9 +30,10 @@ import torch
 
 from mstar.communication.tensors import NameToTensorList
 from mstar.distributed.base import ShardingConfig
+from mstar.engine.precision import NodePrecision, apply_precision
 from mstar.engine.resources.sampler.config import SamplerSpec, SamplingReqConfig
 from mstar.engine.resources.spec import CombinedSplit, ResourceReqConfig
-from mstar.engine.state import SampleSettings
+from mstar.engine.state import Sampler, SampleSettings
 from mstar.graph.base import GraphSection, TensorPointerInfo
 from mstar.model.base import (
     KVLabel,
@@ -124,6 +126,91 @@ class MediaPrompt(NamedTuple):
 
     pads: MediaPads
     inputs: NameToTensorList
+
+
+def media_intake(
+    name: str,
+    intakes: Sequence[MediaIntake],
+    prompt_ids: Callable[[list[PromptPart], dict[str, list[torch.Tensor]]], torch.Tensor],
+    prompt: str | None,
+    input_modalities: list[str],
+    tensors: NameToTensorList | None = None,
+    prompt_parts: list[PromptPart] | None = None,
+    input_metadata: Mapping[str, list[dict]] | None = None,
+) -> MediaPrompt:
+    """Render once, tokenize once (``prompt_ids(parts, raw)``, the prompt's
+    host ids with each attachment's placeholders in place), then prepare each
+    attachment in prompt order and expand its placeholders to their tokens.
+    ``name`` names the model in errors, and a bad request is a ``ValueError``
+    (a 400)."""
+    media = {m.modality: m for m in intakes}
+    if prompt is None:
+        # An attachment-only message renders with an empty text span. With
+        # no attachments either, fail here, where it reaches the client as
+        # a 400, not in the conductor, where the request would hang.
+        if not any(m != TEXT for m in input_modalities):
+            choices = ", ".join(["a prompt", *(f"{'an' if m[0] in 'aeiou' else 'a'} {m}" for m in media)])
+            raise ValueError(
+                f"{name} got a request with no text and no attachments; send {choices}, or a mix"
+            )
+        prompt = ""
+    parts = parts_from_modalities(
+        input_modalities,
+        [p.text or "" for p in prompt_parts if p.modality == TEXT]
+        if prompt_parts is not None else prompt,
+        [p.role for p in prompt_parts or ()],
+    )
+    unsupported = {p.modality for p in parts} - {TEXT, *media}
+    if unsupported:
+        *rest, last = [TEXT, *media]
+        taken = f"{', '.join(rest)} and {last} attachments" if rest else "text"
+        raise ValueError(
+            f"{name} here has no {', '.join(sorted(unsupported))} path; {taken} only"
+        )
+    raw = {m: (tensors or {}).get(f"{m}_inputs", []) for m in media}
+    # always, or a named but unsent attachment is quietly dropped
+    check_attachments(parts, {m: len(r) for m, r in raw.items()})
+    loaded = input_metadata or {}
+
+    def metadata(m: str, i: int) -> dict:
+        given = loaded.get(f"{m}_inputs") or ()
+        return given[i] if i < len(given) else {}
+
+    ids = prompt_ids(parts, raw)
+    # before any attachment is prepared: user text that spells a placeholder
+    # (per pad id, which intakes may share)
+    want: dict[int, int] = {}
+    for m, intake in media.items():
+        want[intake.pad] = want.get(intake.pad, 0) + sum(
+            1 if intake.runs is None else intake.runs(raw[m][i], metadata(m, i)) for i in range(len(raw[m]))
+        )
+    for pad, n in want.items():
+        found = int((ids == pad).sum())
+        if found != n:
+            names = " / ".join(m.modality for m in intakes if m.pad == pad)
+            raise ValueError(
+                f"multimodal placement mismatch: the prompt holds {found} {names} "
+                f"placeholders for {n} {names} inputs"
+            )
+    sentinels: dict[int, tuple[int, int]] = {}
+    for m in intakes:
+        if m.sentinels is not None and sentinels.setdefault(m.pad, m.sentinels) != m.sentinels:
+            raise ValueError(f"{name}: intakes sharing placeholder {m.pad} wrap it in different sentinels")
+    inputs: NameToTensorList = {}
+    # per pad id, its runs in prompt order: the nth placeholder of a pad is its nth run
+    pad_runs: dict[int, list[MediaRun]] = {m.pad: [] for m in intakes}
+    for part in parts:
+        intake = media.get(part.modality)
+        if intake is None:
+            continue
+        prepared = intake.prepare(raw[part.modality][part.index], metadata(part.modality, part.index))
+        grids = [()] * len(prepared.tokens) if prepared.grids is None else prepared.grids
+        pad_runs[intake.pad] += [
+            MediaRun(n, intake.encoder.output, grid) for n, grid in zip(prepared.tokens, grids, strict=True)
+        ]
+        for tensor_name, tensor in prepared.inputs.items():
+            inputs.setdefault(tensor_name, []).append(tensor)
+    return MediaPrompt(expand_media_pads(ids, pad_runs, sentinels), inputs)
 
 
 class MultimodalDecoderModel(Model):
@@ -307,77 +394,12 @@ class MultimodalDecoderModel(Model):
         prompt_parts: list[PromptPart] | None = None,
         **kwargs,
     ) -> MediaPrompt:
-        """Render once, tokenize once (`_prompt_ids`), then prepare each
-        attachment in prompt order and expand its placeholders to their
-        tokens. A bad request is a ``ValueError`` (a 400)."""
-        media = {m.modality: m for m in self.media}
-        if prompt is None:
-            # An attachment-only message renders with an empty text span. With
-            # no attachments either, fail here, where it reaches the client as
-            # a 400, not in the conductor, where the request would hang.
-            if not any(m != TEXT for m in input_modalities):
-                choices = ", ".join(["a prompt", *(f"{'an' if m[0] in 'aeiou' else 'a'} {m}" for m in media)])
-                raise ValueError(
-                    f"{self.NAME} got a request with no text and no attachments; send {choices}, or a mix"
-                )
-            prompt = ""
-        parts = parts_from_modalities(
-            input_modalities,
-            [p.text or "" for p in prompt_parts if p.modality == TEXT]
-            if prompt_parts is not None else prompt,
-            [p.role for p in prompt_parts or ()],
+        """`media_intake` over this model's intakes, rendered and tokenized
+        by `_prompt_ids` with ``kwargs``."""
+        return media_intake(
+            self.NAME, self.media, lambda parts, raw: self._prompt_ids(parts, raw, **kwargs),
+            prompt, input_modalities, tensors, prompt_parts, kwargs.get("input_metadata"),
         )
-        unsupported = {p.modality for p in parts} - {TEXT, *media}
-        if unsupported:
-            *rest, last = [TEXT, *media]
-            taken = f"{', '.join(rest)} and {last} attachments" if rest else "text"
-            raise ValueError(
-                f"{self.NAME} here has no {', '.join(sorted(unsupported))} path; {taken} only"
-            )
-        raw = {m: (tensors or {}).get(f"{m}_inputs", []) for m in media}
-        # always, or a named but unsent attachment is quietly dropped
-        check_attachments(parts, {m: len(r) for m, r in raw.items()})
-        loaded = kwargs.get("input_metadata") or {}
-
-        def metadata(m: str, i: int) -> dict:
-            given = loaded.get(f"{m}_inputs") or ()
-            return given[i] if i < len(given) else {}
-
-        ids = self._prompt_ids(parts, raw, **kwargs)
-        # before any attachment is prepared: user text that spells a placeholder
-        # (per pad id, which intakes may share)
-        want: dict[int, int] = {}
-        for m, intake in media.items():
-            want[intake.pad] = want.get(intake.pad, 0) + sum(
-                1 if intake.runs is None else intake.runs(raw[m][i], metadata(m, i)) for i in range(len(raw[m]))
-            )
-        for pad, n in want.items():
-            found = int((ids == pad).sum())
-            if found != n:
-                names = " / ".join(m.modality for m in self.media if m.pad == pad)
-                raise ValueError(
-                    f"multimodal placement mismatch: the prompt holds {found} {names} "
-                    f"placeholders for {n} {names} inputs"
-                )
-        sentinels: dict[int, tuple[int, int]] = {}
-        for m in self.media:
-            if m.sentinels is not None and sentinels.setdefault(m.pad, m.sentinels) != m.sentinels:
-                raise ValueError(f"{self.NAME}: intakes sharing placeholder {m.pad} wrap it in different sentinels")
-        inputs: NameToTensorList = {}
-        # per pad id, its runs in prompt order: the nth placeholder of a pad is its nth run
-        pad_runs: dict[int, list[MediaRun]] = {m.pad: [] for m in self.media}
-        for part in parts:
-            intake = media.get(part.modality)
-            if intake is None:
-                continue
-            prepared = intake.prepare(raw[part.modality][part.index], metadata(part.modality, part.index))
-            grids = [()] * len(prepared.tokens) if prepared.grids is None else prepared.grids
-            pad_runs[intake.pad] += [
-                MediaRun(n, intake.encoder.output, grid) for n, grid in zip(prepared.tokens, grids, strict=True)
-            ]
-            for name, tensor in prepared.inputs.items():
-                inputs.setdefault(name, []).append(tensor)
-        return MediaPrompt(expand_media_pads(ids, pad_runs, sentinels), inputs)
 
     def max_input_files(self) -> dict[str, int]:
         # an attachment no intake takes, refused before any file is decoded
@@ -464,13 +486,13 @@ class MultimodalDecoderModel(Model):
 
     def get_submodule(
         self, node_name: str, device: str = "cpu", tp_group=None,
-        autocast_dtype: torch.dtype | None = None,
+        precision: NodePrecision = NodePrecision(None),
     ) -> NodeSubmodule | None:
         if node_name not in self._submodule_cache:
             # the weights' dtype, and the fused kernel's: they must agree
-            dtype = autocast_dtype or torch.bfloat16
+            dtype = precision.param_dtype or torch.bfloat16
             self._submodule_cache[node_name] = self._create_submodule(
-                node_name, device, dtype, tp_group,
+                node_name, device, replace(precision, param_dtype=dtype), tp_group,
             )
             if tp_group is not None and tp_group.world_size > 1:
                 # the LLM's norms reduce its row-parallel partial sums in one
@@ -479,19 +501,21 @@ class MultimodalDecoderModel(Model):
         return self._submodule_cache[node_name]
 
     def _create_submodule(
-        self, node_name: str, device: str, dtype: torch.dtype, tp_group,
+        self, node_name: str, device: str, precision: NodePrecision, tp_group,
     ) -> NodeSubmodule | None:
-        """The node's submodule with its weights loaded in ``dtype``, or None
-        for a node this model does not run."""
+        """The node's submodule with its weights loaded in ``precision``, whose
+        ``param_dtype`` is set, or None for a node this model does not run."""
         raise NotImplementedError
 
     @staticmethod
-    def _build(make, dtype: torch.dtype, device: str) -> torch.nn.Module:
-        """Construct under `dtype` so no fp32 copy of the weights is
-        allocated. fp32-only parameters restore themselves in `_apply`."""
-        torch.set_default_dtype(dtype)
+    def _build(make, precision: NodePrecision, device: str, at: str) -> torch.nn.Module:
+        """Construct under ``precision``'s param dtype so no fp32 copy of the
+        weights is allocated, then apply the policy before the weights load, so
+        its fp32 islands receive the checkpoint's values unrounded. ``at`` is the
+        module's path in the node's submodule, which the policy's globs name."""
+        torch.set_default_dtype(precision.param_dtype)
         try:
-            return make().to(device)
+            return apply_precision(make().to(device), precision, at)
         finally:
             torch.set_default_dtype(torch.float32)
 
@@ -499,7 +523,60 @@ class MultimodalDecoderModel(Model):
 class DeclaredDecoderModel(MultimodalDecoderModel):
     """A `MultimodalDecoderModel` on the state contract: it returns the layout as ``state_layout`` and a request's
     sampler settings as `SampleSettings`. It folds into `MultimodalDecoderModel` once no subclass is left on
-    resources."""
+    resources.
+
+    An LLM whose sampler verifies drafts (`Sampler.verify`) takes the walks, rebuild policy and loop caps a verify
+    step needs from that declaration (`verify_draft_tokens`) and from when its steps are planned (`asynchronous`),
+    so a drafting model doesn't restate them."""
+
+    # a drafting LLM built to have each verify step planned while the last one runs, from the anchor and the lengths it
+    # leaves on the device (`Engine._plan_verify_ahead`); a model whose draft block asks for it sets it
+    asynchronous: bool = False
+
+    @functools.cached_property
+    def verify_draft_tokens(self) -> int:
+        """The drafts each decode step of the LLM verifies, as its sampler declares them; 0 on an LLM that only
+        samples."""
+        return next(
+            (state.verify for state in self.declare_state() if isinstance(state, Sampler) and "LLM" in state.nodes), 0,
+        )
+
+    def get_combined_graph_walks(self) -> dict[str, dict[str, set[str]]]:
+        # a drafting LLM runs no mixed step, whose decode rows would be verify rows
+        return {} if self.verify_draft_tokens else super().get_combined_graph_walks()
+
+    def get_graph_walk_graphs(self) -> dict[str, GraphSection]:
+        if not self.verify_draft_tokens:
+            return super().get_graph_walk_graphs()
+        # synchronous: each step is planned once the last one's runs are cut and routed; asynchronous: while it runs,
+        # from the anchor and the lengths it leaves on the device (`Engine._plan_verify_ahead`). The loop's bound
+        # takes the scratch room a request's cap adds (`get_loop_caps`): the KV pool's room, not this bound, is what
+        # fits a reply under the context.
+        return media_walks(self.config.max_position_embeddings + self._verify_scratch, self.encoders,
+                           text=self.TEXT_PROMPTS, async_scheduling=self.asynchronous)
+
+    def rebuild_policies(self) -> dict[str, RebuildPolicy]:
+        # a rebuild row reprefills one sampled id a decode step, and a verify step emits a run: a drafting LLM never
+        # drops a request, and moves it to the host or asks again instead
+        return {} if self.verify_draft_tokens else super().rebuild_policies()
+
+    def get_loop_caps(self, **model_kwargs) -> dict[str, int]:
+        """A verify step adds ``k + 1`` entries at positions past what the reply keeps, so a drafting LLM's loop
+        leaves ``k`` past the budget: a request near the context gets ``k`` fewer tokens, and no step reaches past it.
+        A one-token reply ends at its prompt step and runs no verify step. Asynchronous, a step planned before the last
+        one's run is cut can run past the reply's end, ``k + 1`` entries further."""
+        caps = super().get_loop_caps(**model_kwargs)
+        if not self.verify_draft_tokens or self.get_max_output_tokens(**model_kwargs) <= 1:
+            return caps
+        return {loop: cap + self._verify_scratch for loop, cap in caps.items()}
+
+    @property
+    def _verify_scratch(self) -> int:
+        """Positions a drafting request's verify steps may write past its reply (`get_loop_caps`)."""
+        k = self.verify_draft_tokens
+        if not k:
+            return 0
+        return 2 * k + 1 if self.asynchronous else k
 
     def process_prompt(self, *args: Any, **kwargs: Any) -> ProcessPromptOutput:
         out = super().process_prompt(*args, **kwargs)

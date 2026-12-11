@@ -1,0 +1,5 @@
+# vLLM-Omni's single-H200 profile (vllm_omni/deploy/qwen3_omni_moe_mrv2_h200.yaml), whose header says
+# "Run all stages under NVIDIA MPS". vLLM-Omni manages a private MPS daemon itself when cuda_mps is
+# true (docs/configuration/stage_configs.md, "Experimental MPS deployment"); nothing else changes.
+base_config: /workspace/root-bench/omni/envs/vllm-omni/venv/lib/python3.12/site-packages/vllm_omni/deploy/qwen3_omni_moe_mrv2_h200.yaml
+cuda_mps: true

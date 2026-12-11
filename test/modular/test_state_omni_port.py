@@ -97,7 +97,10 @@ def _reference(c: Qwen3OmniModelConfig) -> list:
         )),
         AttentionSpec(resource_key=THINKER_ATTN, nodes={"Thinker"}, config=AttentionConfig(kv_cache=THINKER_KV)),
         AttentionSpec(resource_key=TALKER_ATTN, nodes={"Talker"}, config=AttentionConfig(kv_cache=TALKER_KV)),
-        PositionSpec(resource_key=THINKER_POS, nodes={"Thinker"}, config=PositionConfig(kv_cache=THINKER_KV)),
+        # the Thinker's layers apply their own 3D MRoPE, so nothing rotates through it
+        PositionSpec(
+            resource_key=THINKER_POS, nodes={"Thinker"}, config=PositionConfig(kv_cache=THINKER_KV, rotates=False),
+        ),
         # the four fields its layers passed per call, which the contract's `Rope` holds
         PositionSpec(resource_key=TALKER_POS, nodes={"Talker"}, config=replace(
             PositionConfig(kv_cache=TALKER_KV), rope_theta=1_000_000.0, low_freq_factor=1.0, high_freq_factor=1.0,
@@ -473,7 +476,7 @@ def test_the_reference_equals_the_unfused_norm_and_rotation():
         calls.append(("read", layer, q.clone()))
         return q * 2
 
-    kv = SimpleNamespace(add=lambda layer, k, v: calls.append(("add", layer, k, v)), read=read)
+    kv = SimpleNamespace(add=lambda layer, k, v, keep: calls.append(("add", layer, k, v, keep)), read=read)
 
     def rotate(x):
         half = x.shape[-1] // 2
@@ -483,12 +486,13 @@ def test_the_reference_equals_the_unfused_norm_and_rotation():
     want_q, want_k = rotate(q), rotate(k)
     k_before, v_before = k.clone(), v
     out = _norm_rotate_attend(
-        kv, 2, q, k, v, norm.weight, norm.weight, cos, sin, norm.variance_epsilon, norm.variance_epsilon,
+        kv, 2, q, k, v, norm.weight, norm.weight, cos, sin, norm.variance_epsilon, norm.variance_epsilon, keep=False,
     )
     assert [call[0] for call in calls] == ["add", "read"], "the read comes after the add"
-    (_, layer, added_k, added_v), (_, read_layer, read_q) = calls
+    (_, layer, added_k, added_v, keep), (_, read_layer, read_q) = calls
     assert torch.equal(q, want_q), "the fused op mutates q, so its reference does too"
     assert torch.equal(added_k, want_k) and added_v is v_before and layer == 2
+    assert keep is False, "the add takes the call's keep"
     assert torch.equal(k, k_before), "the fused op leaves k as it was"
     assert read_layer == 2 and torch.equal(read_q, want_q), "the read takes the rotated q"
     assert torch.equal(out, want_q * 2), "the reference returns what the read returns"

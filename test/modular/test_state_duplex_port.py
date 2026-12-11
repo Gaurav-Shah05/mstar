@@ -9,6 +9,7 @@ frames and its regions' padding rows.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -21,9 +22,16 @@ from test_nemotron_duplex_submodules import _make_nano
 from test_nemotron_duplex_talker_batch import TINY
 from test_nemotron_duplex_talker_pool import fwd as _fwd
 from test_nemotron_duplex_talker_pool import make_sub as _make_talker_sub
-from test_state_ports import _assert_equal_per_key, _assert_steps_equal, _bind, _published, _stored, _StubResource
+from test_state_ports import (
+    _assert_equal_per_key,
+    _assert_steps_equal,
+    _bind,
+    _compute_dtype,
+    _published,
+    _stored,
+    _StubResource,
+)
 
-from mstar.engine.node_dtype import resolve_model_dtype
 from mstar.engine.resources import (
     AttentionConfig,
     AttentionSpec,
@@ -54,7 +62,7 @@ from mstar.engine.resources.step import StepContext
 from mstar.engine.state import ArrayStep
 from mstar.engine.state.adapters import kv_layouts, node_handles, state_steps
 from mstar.engine.state.analysis import declaration_digests, state_declaration_problems
-from mstar.model.base import LabelLayout, Span, parse_autocast_dtype, serving_resources
+from mstar.model.base import LabelLayout, Span, serving_resources
 from mstar.model.components.fastconformer import (
     ConvModule,
     FastConformerConfig,
@@ -130,7 +138,8 @@ def _reference_specs(model: NemotronDuplexModel) -> list:
             max_seq_len=eartts.sliding_window + 512, num_qo_heads=eartts.num_attention_heads, max_num_pages=1025)),
         AttentionSpec(resource_key=TALKER_ATTN, nodes={"eartts_talker"}, config=AttentionConfig(kv_cache=TALKER_KV)),
         PositionSpec(resource_key=TALKER_POS, nodes={"eartts_talker"}, config=PositionConfig(
-            kv_cache=TALKER_KV, rotary_dim=eartts.head_dim, interleave=False, rope_theta=eartts.rope_theta_local)),
+            kv_cache=TALKER_KV, rotary_dim=eartts.head_dim, interleave=False, rope_theta=eartts.rope_theta_local,
+            rotates=False)),
         slots(CODEC_STATE, "eartts_talker", 1, codec_blocks),
         # Named: the talker kept each call's previous codes in request state. They are a Value now.
         slots(TALKER_PREV, "eartts_talker", 1,
@@ -170,7 +179,7 @@ def test_duplex_specs_equal_main_s(deployment):
     apply_yaml_overrides(expected, deployment)
     main_pos = next(spec for spec in expected if spec.resource_key == TALKER_POS)
     by_key[TALKER_POS] = replace(pos, config=replace(pos.config, rotary_dim=main_pos.config.rotary_dim))
-    kv_dtype = parse_autocast_dtype(resolve_model_dtype(model, deployment))
+    kv_dtype = _compute_dtype(model, deployment, expected)
     # main left the codec's and the encoder's conv in the compute dtype too (dtype None), so both sides are stored
     _assert_equal_per_key(list(by_key.values()), [_stored(spec, kv_dtype) for spec in expected], kv_dtype)
 
@@ -380,7 +389,9 @@ def test_mamba2_and_causal_conv_on_the_device_equal_the_mixer_s_own_math():
     resources = {}
     for key in (MAMBA_STATE, MAMBA):
         resources[key] = build_resource(specs[key], EngineResourceInfo(
-            device=device, kv_dtype=torch.float32, dependencies={dep: specs[dep] for dep in specs[key].depends_on()}))
+            device=device, compute_dtype=torch.float32,
+            dependencies={dep: specs[dep] for dep in specs[key].depends_on()},
+        ))
     handle = build_handle(value, resources, _resolve([value], StateSetup()))
     layer.bind_state({MAMBA_STATE: handle})
     runner = StepRunner(resources)
@@ -511,11 +522,12 @@ PER_SESSION_POOLS = (MAMBA_STATE, ENCODER_STATE, ENCODER_FRONT, CODEC_STATE, TAL
 
 
 @pytest.mark.parametrize("key", PER_SESSION_POOLS)
-def test_duplex_refuses_a_cap_past_any_per_session_pool(key):
+def test_duplex_refuses_a_cap_past_any_per_session_pool(key, caplog):
     """Every session holds a slot in each Value's pool and in ``encoder_kv``, and its nano and talker pages, from start
     to end, through the layouts a request with the longest system prompt gets, with both loops at their cap. A cap of
-    33 needs each pool raised past its default 32 sessions, and a deployment that misses one is refused at startup,
-    naming it."""
+    33 needs each slot pool raised past its default 32 sessions, and a deployment that misses one is refused at
+    startup, naming it. A session reserves its pages at admission, so past what a page pool holds it waits there, which
+    startup logs, naming the pool."""
     model = _model()
     raised = {pool: {"max_slots": 34} for pool in (MAMBA_STATE, ENCODER_STATE, ENCODER_FRONT, CODEC_STATE, TALKER_PREV)}
     raised[ENCODER_KV] = {"max_slots": 33}
@@ -524,5 +536,11 @@ def test_duplex_refuses_a_cap_past_any_per_session_pool(key):
     assert raised.keys() == set(PER_SESSION_POOLS)
     model.validate_config_yaml({"max_concurrent_requests": 33, "resources": raised}, "c.yaml")
     del raised[key]
-    with pytest.raises(ValueError, match=f"33 concurrent requests .* resources.{key}"):
-        model.validate_config_yaml({"max_concurrent_requests": 33, "resources": raised}, "c.yaml")
+    config = {"max_concurrent_requests": 33, "resources": raised}
+    if key in (NANO_KV, TALKER_KV):
+        caplog.set_level(logging.INFO)
+        model.validate_config_yaml(config, "c.yaml")
+        assert f"resources.{key} holds fewer than max_concurrent_requests (33)" in caplog.text
+    else:
+        with pytest.raises(ValueError, match=f"33 concurrent requests .* resources.{key}"):
+            model.validate_config_yaml(config, "c.yaml")

@@ -1,0 +1,27 @@
+diff --git a/mstar/model/qwen3_omni/submodules.py b/mstar/model/qwen3_omni/submodules.py
+index cf6eeabf4..2ca02e90a 100644
+--- a/mstar/model/qwen3_omni/submodules.py
++++ b/mstar/model/qwen3_omni/submodules.py
+@@ -1962,3 +1962,22 @@ class Code2WavSubmodule(NodeSubmodule):
+         end = max(orig_seq_len * self.total_upsample - tail, start)
+         outputs["audio_chunk"][0] = audio[start:end]
+ 
++
++
++# same-kernel arm (bench-pareto-1204, never pushed): CUDA graphs only for the steps every engine in
++# that comparison captures, the Thinker and Talker decode walks and Code2Wav's chunk. Prefill and
++# the encoders run eagerly.
++_SAME_KERNEL_GRAPH_WALKS = THINKER_DECODE_WALKS | {"talker_decode", "code2wav_chunk"}
++
++
++def _decode_graphs_only(get_configs):
++    def wrapped(self, *args, **kwargs):
++        return [c for c in get_configs(self, *args, **kwargs)
++                if c.capture_graph_walk in _SAME_KERNEL_GRAPH_WALKS]
++    return wrapped
++
++
++for _cls in (ThinkerSubmodule, TalkerSubmodule, Code2WavSubmodule):
++    _cls.get_accelerator_graph_configs = _decode_graphs_only(_cls.get_accelerator_graph_configs)
++for _cls in (AudioEncoderSubmodule, VisionEncoderSubmodule):
++    _cls.get_piecewise_accelerator_graph_configs = lambda self, *args, **kwargs: {}

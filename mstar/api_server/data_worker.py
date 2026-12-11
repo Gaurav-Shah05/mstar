@@ -52,7 +52,7 @@ from mstar.engine.resources.kv.keys import PageItem, chain, end_key, fingerprint
 from mstar.engine.resources.lora.config import LORA_ADAPTER_KWARG, LORA_DIGEST_KWARG
 from mstar.engine.resources.position.config import MAX_POSITION_KWARG
 from mstar.engine.resources.spec import NodeResourceSpec
-from mstar.engine.state.adapters import kv_layouts
+from mstar.engine.state.adapters import kv_layouts, sized_values, state_sizes
 from mstar.engine.state.contract import Array
 from mstar.model.base import (
     KEEP_ADAPTER,
@@ -60,6 +60,7 @@ from mstar.model.base import (
     Model,
     PrefixKeys,
     ProcessPromptOutput,
+    PromptTooLongError,
     Span,
     TensorAndMetadata,
     keyed_labels,
@@ -84,7 +85,7 @@ from mstar.streaming.topology import (
     client_stream_limits,
 )
 from mstar.utils import cpus, profiler
-from mstar.utils.client_errors import client_error_text
+from mstar.utils.client_errors import client_error_text, scrub_paths
 from mstar.utils.ipc_format import (
     AbortRequest,
     ClientStreamRoute,
@@ -624,6 +625,9 @@ class RequestOutputState:
     # A video_frame chunk can carry several frames, so this advances by
     # frame_count rather than chunks.
     frame_index: int = 0
+    # the prompt's token count, until the request's first text chunk carries it
+    # (its readers keep the count they last saw)
+    prompt_tokens: int | None = None
 
 
 class EncodedOutput(NamedTuple):
@@ -1002,8 +1006,8 @@ class PreprocessWorkerThread:
         # and only this worker knows which client streams the opening leaves open.
         internal = getattr(self.model, "INTERNAL_KWARGS", ())
         for name in (
-            "prefix_keys", "prefix_tail", "prefix_decode", "kv_layout", "state_layout", "keyed_spans", "prefix_root",
-            "stream_lead_items", "open_streams", MAX_POSITION_KWARG, *internal,
+            "prefix_keys", "prefix_tail", "prefix_decode", "kv_layout", "state_layout", "state_sizes", "keyed_spans",
+            "prefix_root", "stream_lead_items", "open_streams", MAX_POSITION_KWARG, *internal,
         ):
             model_kwargs.pop(name, None)
         open_streams = self._client_edges - input.ends
@@ -1036,6 +1040,8 @@ class PreprocessWorkerThread:
                 model_kwargs.pop("kv_layout", {}) if state_layout is None
                 else kv_layouts(self._declarations, state_layout, keyed_spans)
             )
+            if self._sized:
+                model_kwargs["state_sizes"] = state_sizes(self._sized, state_layout or {})
             num_prompt_tokens = self.model.prompt_tokens(tensors, layouts)
             rows = {
                 key: {label: layout.row() for label, layout in by_label.items()}
@@ -1117,7 +1123,7 @@ class PreprocessWorkerThread:
             call.held.append(HeldItems(self._store_held(input.request_id, stream_items), None))
 
         self.request_model_kwargs[input.request_id] = model_kwargs
-        self.request_output_state[input.request_id] = RequestOutputState()
+        self.request_output_state[input.request_id] = RequestOutputState(prompt_tokens=num_prompt_tokens)
         preprocess_only = getattr(self.model, "PREPROCESS_ONLY_KWARGS", ())
         conductor_kwargs = {k: v for k, v in model_kwargs.items() if k not in preprocess_only}
         msg = ConductorMessage(
@@ -1369,6 +1375,11 @@ class PreprocessWorkerThread:
         """Built once, since a prompt on this thread holds up the API server's GIL, and building them on each prompt
         took a tenth of Qwen3.5's one-token throughput."""
         return self.model.declare_state()
+
+    @cached_property
+    def _sized(self) -> list:
+        """The sized Values among `_declarations`, which most models have none of."""
+        return list(sized_values(self._declarations).values())
 
     @cached_property
     def _item_limits(self) -> dict[str, ClientStreamLimits]:
@@ -1688,19 +1699,29 @@ class PreprocessWorkerThread:
         it happened.
 
         ``intake`` marks a failure while taking client input in (a request or
-        an append), where a ValueError or TypeError refuses it (a 400). Past
-        intake one is a server bug like any other error (a 500).
+        an append), where a ValueError or TypeError refuses it (a 400). A
+        `PromptTooLongError` is a refusal a model raises on purpose: its own
+        words reach the client, as a route's 400 reads them
+        (`exception_status_text`), and the log has one INFO line, since
+        nothing failed in the server. Any other ValueError may be a bug in
+        preprocessing, so it keeps its ERROR line and traceback. Past intake
+        one is a server bug like any other error (a 500).
         """
-        status = 400 if intake and isinstance(exc, (ValueError, TypeError)) else 500
-        text, _ = client_error_text(
-            exc, f"{stage} failed for request {request_id}", log=logger,
-            traceback=traceback, refusal=status < 500,
-        )
+        if intake and isinstance(exc, PromptTooLongError):
+            logger.info("%s refused request %s: %s", stage, request_id, exc)
+            status, text = 400, scrub_paths(str(exc))
+        else:
+            status = 400 if intake and isinstance(exc, (ValueError, TypeError)) else 500
+            text, _ = client_error_text(
+                exc, f"{stage} failed for request {request_id}", log=logger,
+                traceback=traceback, refusal=status < 500,
+            )
+            text = f"{stage} failed: {text}"
         chunks = [
             ResultChunk(
                 request_id=request_id,
                 modality="error",
-                data=f"{stage} failed: {text}".encode("utf-8"),
+                data=text.encode("utf-8"),
                 metadata={"status": status},
             )
             for _ in range(max(count, 1))
@@ -1869,6 +1890,8 @@ class PreprocessWorkerThread:
             if ready.modality == "video_frame":
                 ready.metadata["frame_index"] = state.frame_index
                 state.frame_index += ready.metadata["frame_count"]
+            elif ready.num_tokens and state.prompt_tokens is not None:
+                ready.prompt_tokens, state.prompt_tokens = state.prompt_tokens, None
             self.out_queue.put(ready)
             state.next_emit += 1
 

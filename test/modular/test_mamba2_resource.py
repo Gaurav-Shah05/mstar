@@ -114,7 +114,7 @@ def test_a_state_in_the_engine_dtype_reaches_the_manager_as_the_pool_stores_it()
     spec = RecurrentStateSpec(POOL, {"llm"}, RecurrentStateConfig(
         num_layers=NUM_LAYERS, blocks=GEOM.to_blocks(state_dtype=None), max_slots=8,
     ))
-    info = EngineResourceInfo(device=torch.device("cpu"), kv_dtype=torch.float16, dependencies={POOL: spec})
+    info = EngineResourceInfo(device=torch.device("cpu"), compute_dtype=torch.float16, dependencies={POOL: spec})
     pool = RecurrentStatePool.build(spec, info)
     manager = LinearAttnManager.build(
         LinearAttnSpec(MAMBA, {"llm"}, LinearAttnConfig(recurrent_state=POOL, variant=LinearAttnVariant.MAMBA2)),
@@ -293,7 +293,17 @@ def test_triton_step_matches_torch_reference(geom, rows, dtype):
     slots[1] = SINK_SLOT
     slots[-1] = PAD_SLOT_ID
     out = mamba2_state_update(x, dt, a, b, c, state, slots, d=d, dt_bias=dt_bias, time_step_limit=(0.0, 5.0))
-    ref = mamba2_state_update_torch(x, dt, a, b, c, ref_state, slots, d=d, dt_bias=dt_bias, time_step_limit=(0.0, 5.0))
+    # The oracle's einsums are fp32 matmuls, which the engine's process-wide
+    # 'high' matmul precision runs as TF32 (NVIDIA) or XF32 (AMD); keep the
+    # oracle exact so the comparison measures the kernel.
+    precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
+        ref = mamba2_state_update_torch(
+            x, dt, a, b, c, ref_state, slots, d=d, dt_bias=dt_bias, time_step_limit=(0.0, 5.0),
+        )
+    finally:
+        torch.set_float32_matmul_precision(precision)
     tol = dict(atol=2e-2, rtol=2e-2) if dtype is torch.bfloat16 else dict(atol=1e-4, rtol=1e-4)
     torch.testing.assert_close(out, ref, **tol)
     live = [i for i in range(rows) if slots[i] not in (SINK_SLOT, PAD_SLOT_ID)]

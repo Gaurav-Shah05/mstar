@@ -1,0 +1,1 @@
+sparse-paged(fa3)  graph grid=(132, 1, 1) block=384 n=  8448 total=  2154.2 ms  p10=  193.0  p50=  264.4  p90=  309.2 us

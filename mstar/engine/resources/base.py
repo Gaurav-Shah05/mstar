@@ -11,7 +11,7 @@ import torch
 
 from mstar.distributed.communication import JointGroups
 from mstar.engine.resources.resident_hooks import ResidentHooks
-from mstar.engine.resources.spec import NodeResourceSpec, ResourceReqConfig
+from mstar.engine.resources.spec import NodeResourceSpec, ResourceReqConfig, require_unscaled_dtype
 from mstar.engine.resources.step import ADMIT_OK, AdmitOutcome, BucketKey, ResourceStep, StepContext
 
 if TYPE_CHECKING:
@@ -42,6 +42,21 @@ class CGSlotSpec:
 
     @property
     def num_tokens(self):
+        return self.bucket.num_tokens
+
+    @property
+    def max_row_tokens(self) -> int:
+        """The most tokens one row of this bucket can carry: a batched capture
+        gives every row the same share, a packed one may give one row all."""
+        # deferred: the config module reaches back here through the submodule base
+        from mstar.engine.accelerator_graph_config import (
+            AcceleratorGraphConfigType,
+            PiecewiseConfigType,
+        )
+
+        kind = self.config.get_config_type()
+        if kind in (AcceleratorGraphConfigType.BASIC_BATCHED, PiecewiseConfigType.BATCHED):
+            return self.bucket.num_tokens // max(self.bucket.bs, 1)
         return self.bucket.num_tokens
 
     def __str__(self) -> str:
@@ -77,10 +92,11 @@ class EngineResourceInfo:
     device: torch.device
     joint_comm_group: JointGroups | None = None
     transfer_engine_info: "TransferEngineInfo | None" = None
-    kv_dtype: torch.dtype = torch.bfloat16
-    # the dtype this resource's nodes compute in (their autocast dtype); None when they
-    # disagree or run outside autocast
+    # the dtype this resource's nodes compute in (``NodePrecision.compute_dtype``:
+    # autocast's, else the params'), on every worker; None when they disagree or one has none
     compute_dtype: torch.dtype | None = None
+    # each of its nodes' resolved dtype, to name them when there is no common one
+    node_dtypes: "Mapping[str, torch.dtype | None]" = field(default_factory=dict)
     # Whether this logical resource has consumers in another worker instance.
     needs_remote_transfer: bool = True
     # this resource's local nodes
@@ -112,6 +128,26 @@ class EngineResourceInfo:
         then, even where the node's pools place positions."""
         return head_shards(self.joint_comm_group, self.replicated_over_sp)
 
+    def resolve_dtype(self, declared: torch.dtype | None, resource_key: str) -> torch.dtype:
+        """A resource's storage dtype: its spec's, else its nodes' common dtype.
+
+        Never the engine-wide dtype, never a silent fp32, and never a quantized
+        dtype: fp8 KV needs scales, so it arrives through a quant config.
+        """
+        if declared is not None:
+            return require_unscaled_dtype(declared, f"resource {resource_key!r} dtype")
+        if self.compute_dtype is not None:
+            return self.compute_dtype
+        dtypes = {node: str(dtype) for node, dtype in sorted(self.node_dtypes.items())}
+        if len(set(self.node_dtypes.values())) > 1:
+            reason = f"its nodes run in different dtypes {dtypes}"
+        else:
+            reason = f"its nodes {dtypes} keep their build dtypes without autocast"
+        raise ValueError(
+            f"resource {resource_key!r} declares no dtype and {reason}; set "
+            "`dtype` on its config, or `resources.<key>.dtype` in YAML"
+        )
+
     def dependency(self, key: str) -> NodeResourceSpec:
         spec = self.dependencies.get(key)
         if spec is None:
@@ -139,6 +175,16 @@ class CachedLease:
     ones it ``lent``, which another request holds and so take no room."""
     pages: list[int]
     lent: list[int]
+
+
+@dataclass
+class CachedSnapshot:
+    """Rank 0's lease of the recurrent state under a stream's cached prefix, which a TP follower takes as given:
+    the snapshot ``slot`` (None where none fits), the ``tokens`` it restores and the KV cache's ``hit`` it was cut
+    from."""
+    slot: int | None
+    tokens: int
+    hit: int
 
 
 class Residency(IntEnum):
@@ -217,6 +263,25 @@ class Resource(ResidentHooks, ABC):
 
     def can_capture(self) -> bool:
         return True
+
+    def can_capture_step(self, step, spec: CGSlotSpec | None = None) -> bool:
+        """Whether a graph captured over ``step``, this resource's part of a declared step, replays as it ran:
+        `can_capture`, unless the answer depends on the step.
+
+        The graph runners ask once per capture bucket, ``spec``, over one step of the bucket's config (its widest
+        bucket's in `AcceleratorGraphRunner`, its region's first shape's in `PiecewiseAcceleratorGraphRunner`),
+        so an answer read off ``step`` holds for the whole config, and one that depends on the bucket reads ``spec``
+        (`CGSlotSpec.max_row_tokens` bounds the rows a replay of it carries). A bucket some resource refuses is
+        warmed up and runs eagerly; a config whose every bucket is refused captures nothing. Answer from these and
+        the resource's configuration alone, never per-rank state, so every rank refuses the same buckets.
+        ``spec`` is None when the caller asks about the step alone."""
+        return self.can_capture()
+
+    @property
+    def deferred_bytes(self) -> int:
+        """Device memory this resource keeps free for tensors it holds none of at load, which the capture plan
+        leaves out of what it gives graphs."""
+        return 0
 
     # this resource's key among the engine's resources, set by `build_resource`
     resource_key: str | None = None
@@ -338,13 +403,16 @@ class Resource(ResidentHooks, ABC):
         """Called for a walk the cache served whole, since that walk never admits or commits."""
         return
 
-    def lease_cached_prefix(self, rid: str, node_name: str, graph_walk: str) -> CachedLease | None:
-        """On rank 0 of a TP node, lease the request's cached prefix as its step is sent and
-        return the lease, or None."""
+    def lease_cached_prefix(
+        self, rid: str, node_name: str, graph_walk: str,
+    ) -> CachedLease | CachedSnapshot | None:
+        """On rank 0 of a TP node, lease the request's cached prefix and return the lease, or None. It leases
+        when the micro scheduler measures a chunkable row (`Engine.unserved_len`), or else when the step is sent;
+        the send then gets back the lease taken first."""
         return None
 
     def adopt_cached_prefix(
-        self, rid: str, node_name: str, graph_walk: str, lease: CachedLease, caught_up: bool,
+        self, rid: str, node_name: str, graph_walk: str, lease: CachedLease | CachedSnapshot, caught_up: bool,
     ) -> bool:
         """On a TP follower, take rank 0's ``lease``. False until this rank holds its pages too, and
         raises if it still lacks them once ``caught_up``."""

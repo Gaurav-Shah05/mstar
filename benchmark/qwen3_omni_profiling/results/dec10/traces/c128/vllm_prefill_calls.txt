@@ -1,0 +1,1 @@
+sparse-paged(fa3)  eager grid=(132, 1, 1) block=384 n=  2208 total=   111.1 ms  p10=   11.6  p50=   19.8  p90=  147.8 us

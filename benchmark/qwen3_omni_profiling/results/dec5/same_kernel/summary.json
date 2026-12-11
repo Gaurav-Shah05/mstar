@@ -1,0 +1,313 @@
+{
+ "brief": "/shared/bench-pareto-1204/SAME_KERNEL_BRIEF.md",
+ "arm": "samekernel, 2 GPUs, c = 1, 8, 32, 64, 128, three repeats with the engine order rotated, the matched arm's caps, inputs, sampling and output checks",
+ "mstar_tree": "branch same-kernel of /shared/bench-pareto-1204/mstar-samekernel at 013b25224c98bdb0a50b97c6f9354740eefcb611, off dba434f05, never pushed",
+ "mstar_diff": "same_kernel/mstar.diff",
+ "changes": {
+  "mstar": [
+   "torch.compile off (TORCH_COMPILE_DISABLE=1, -O0)",
+   "CUDA graphs only for Thinker decode, Talker decode and Code2Wav chunks (mstar.diff drops the prefill and encoder captures)",
+   "Talker experts on the grouped Triton fused_moe_kernel at every batch size (MSTAR_KERNEL_TABLES=same_kernel/mstar_tables) in place of per-pair GEMVs up to 7 tokens. The Thinker already used it.",
+   "FlashInfer tensor-core decode for Thinker and Talker attention (decode_tensor_cores: true, its default)",
+   "vision and audio encoder attention on FA3 (backend: dense, fa3-fwd 0.0.2) in place of FlashInfer ragged prefill",
+   "max_concurrent_requests 64, the matched arm's cap"
+  ],
+  "vllm-omni": [
+   "compilation mode 0 (NONE) on all three stages and TORCH_COMPILE_DISABLE=1",
+   "CUDA graphs FULL_DECODE_ONLY for Thinker and Talker, FULL for Code2Wav",
+   "FlashInfer attention with use_trtllm_attention false (tensor-core decode, not XQA)",
+   "Triton fused MoE, its default",
+   "max_num_seqs 64, 32 and 32 as in the matched arm",
+   "no code changes"
+  ],
+  "sglang-omni": [
+   "the matched arm's flags",
+   "moe_runner_backend triton for Thinker and Talker",
+   "SGLANG_FLASHINFER_USE_TENSOR_CORE=true",
+   "audio-encoder layer CUDA graphs off, Code2Wav graph left on (its default)",
+   "TORCH_COMPILE_DISABLE=1",
+   "no code changes"
+  ],
+  "vllm": [
+   "-O0 with cudagraph_mode FULL_DECODE_ONLY and TORCH_COMPILE_DISABLE=1",
+   "FlashInfer attention with use_trtllm_attention false",
+   "--moe-backend triton",
+   "--mm-encoder-attn-backend FLASH_ATTN",
+   "--max-num-seqs 64"
+  ],
+  "sglang": [
+   "--attention-backend flashinfer with SGLANG_FLASHINFER_USE_TENSOR_CORE=true",
+   "--moe-runner-backend triton",
+   "--mm-attention-backend fa3",
+   "--max-running-requests 64",
+   "TORCH_COMPILE_DISABLE=1"
+  ]
+ },
+ "kernel_check": {
+  "method": "top 15 GPU kernels of a closed-loop pass at c=8 on the speech workload (omni engines) or the text workload (vLLM, SGLang). M*, SGLang-Omni, vLLM and SGLang: Nsight Systems traced from launch, 64-request captured pass after a discarded pass of 32 (scripts/profile_round.sh). vLLM-Omni crashed under Nsight, so its own torch profiler on all three stages, 32-request captured pass after a discarded pass of 32 (scripts/profile_torch_vllm_omni.sh).",
+  "caveat": "both passes start at the first dataset row, so captured passes repeat some discarded requests (all of them for vLLM-Omni) and engines that cache prefixes or encoder outputs skip that work. The check shows which kernels run. Its prefill and encoder shares are lower than in the sweep.",
+  "tables": {
+   "mstar": "same_kernel/mstar_kernels.md",
+   "vllm-omni": "same_kernel/vllm-omni_kernels.md",
+   "sglang-omni": "same_kernel/sglang-omni_kernels.md",
+   "vllm": "same_kernel/vllm_kernels.md",
+   "sglang": "same_kernel/sglang_kernels.md"
+  },
+  "csv": {
+   "mstar": "same_kernel/csv/mstar_cuda_gpu_kern_sum.csv",
+   "vllm-omni": "same_kernel/csv/vllm-omni_cuda_gpu_kern_sum.csv",
+   "sglang-omni": "same_kernel/csv/sglang-omni_cuda_gpu_kern_sum.csv",
+   "vllm": "same_kernel/csv/vllm_cuda_gpu_kern_sum.csv",
+   "sglang": "same_kernel/csv/sglang_cuda_gpu_kern_sum.csv"
+  }
+ },
+ "matched_sites": [
+  "MoE expert GEMMs, Thinker and Talker: Triton fused_moe_kernel in all five",
+  "Thinker and Talker attention: FlashInfer BatchPrefillWithPagedKVCacheKernel with PersistentVariableLengthMergeStates, the tensor-core path, in all five",
+  "encoder attention: FA3 flash::FlashAttnFwdSm90 in M*, SGLang-Omni, vLLM and SGLang. vLLM-Omni's encoder ran from cache in its captured pass, and its log selects FLASH_ATTN for the ViT, the setting under which plain vLLM ran FA3.",
+  "dense linear layers: cuBLAS in all five, from each engine's own build (CUDA 12.8 torch for M*, 13.0 for the others)",
+  "torch.compile: off in all five",
+  "CUDA graphs: decode in all five and Code2Wav in the three omni engines. Prefill and encoders eager."
+ ],
+ "unmatched_sites": [
+  {
+   "site": "MoE helpers (routing, token alignment, SwiGLU, top-k sum)",
+   "kernels": "each engine's own CUDA or Triton kernels around the shared grouped GEMM",
+   "why": "none of the engines exposes them as a choice"
+  },
+  {
+   "site": "norms, rotary embedding, copies",
+   "kernels": "M* and SGLang: FlashInfer fused add-RMSNorm and rotary. vLLM: its fused_add_rms_norm and Triton mrope. SGLang-Omni: its fused norm_qkv_rope_store_kernel. vLLM-Omni: vLLM's kernels in Thinker and Talker, eager PyTorch ops in the code predictor.",
+   "why": "torch.compile is off and none exposes these kernels"
+  },
+  {
+   "site": "Talker code predictor",
+   "kernels": "M*: its Triton _cp_linear_kernel and _cp_attend_kernel (20% and 3% of its kernel time). SGLang-Omni: its decode_attention_kernel and fused norms. vLLM-Omni: plain PyTorch run eagerly, with PyTorch's FlashAttention-2 for attention and one kernel per op for RMSNorm and rotary.",
+   "why": "part of each engine's model code. vLLM-Omni's version is fast only under its own torch.compile call, which TORCH_COMPILE_DISABLE=1 makes a no-op, so this site favors M* and SGLang-Omni.",
+   "favors": [
+    "mstar",
+    "sglang-omni"
+   ]
+  },
+  {
+   "site": "Code2Wav convolutions",
+   "kernels": "vLLM-Omni: cuDNN implicit_convolve_sgemm (9.0% of its kernel time). M* and SGLang-Omni: cuDNN xmma and CUTLASS fprop kernels.",
+   "why": "each engine's Code2Wav is its own implementation and none exposes the convolution algorithm"
+  },
+  {
+   "site": "fused_moe_kernel tile configs",
+   "kernels": "each engine's own tuned table (M*'s moe_gemm table, vLLM's H200 configs), SGLang its defaults",
+   "why": "the tables are part of each install"
+  }
+ ],
+ "other_asymmetries": [
+  "M*'s Thinker decode batch caps at 32 (its fixed capture list), the others at 64",
+  "CUDA builds differ: CUDA 12.8 torch for M*, 13.0 for the others"
+ ],
+ "kernel_time_in_shared_kernels": {
+  "mstar": {
+   "Triton fused MoE": 0.248,
+   "FlashInfer attention": 0.076,
+   "FA3": 0.001,
+   "cuBLAS GEMM": 0.164,
+   "all_shared": 0.489,
+   "kernel_ms": 71745.0
+  },
+  "vllm-omni": {
+   "Triton fused MoE": 0.091,
+   "FlashInfer attention": 0.032,
+   "FA3": 0.0,
+   "cuBLAS GEMM": 0.171,
+   "all_shared": 0.294,
+   "kernel_ms": 106214.8
+  },
+  "sglang-omni": {
+   "Triton fused MoE": 0.209,
+   "FlashInfer attention": 0.065,
+   "FA3": 0.004,
+   "cuBLAS GEMM": 0.225,
+   "all_shared": 0.502,
+   "kernel_ms": 78971.3
+  },
+  "vllm": {
+   "Triton fused MoE": 0.397,
+   "FlashInfer attention": 0.098,
+   "FA3": 0.001,
+   "cuBLAS GEMM": 0.145,
+   "all_shared": 0.641,
+   "kernel_ms": 28810.6
+  },
+  "sglang": {
+   "Triton fused MoE": 0.329,
+   "FlashInfer attention": 0.085,
+   "FA3": 0.001,
+   "cuBLAS GEMM": 0.12,
+   "all_shared": 0.535,
+   "kernel_ms": 34412.6
+  }
+ },
+ "headline": {
+  "speech": {
+   "unit": "audio s/s/GPU, interactivity 1/median TTFA",
+   "rows": [
+    {
+     "c1_throughput_per_gpu": 11.46,
+     "c1_interactivity": 9.605,
+     "peak_throughput_per_gpu": 126.42,
+     "peak_concurrency": 128,
+     "engine": "mstar",
+     "arm": "matched"
+    },
+    {
+     "c1_throughput_per_gpu": 5.72,
+     "c1_interactivity": 6.025,
+     "peak_throughput_per_gpu": 58.92,
+     "peak_concurrency": 128,
+     "engine": "vllm-omni",
+     "arm": "matched",
+     "mstar_over_engine_c1": 2.0,
+     "mstar_over_engine_peak": 2.15
+    },
+    {
+     "c1_throughput_per_gpu": 7.19,
+     "c1_interactivity": 4.697,
+     "peak_throughput_per_gpu": 91.45,
+     "peak_concurrency": 64,
+     "engine": "sglang-omni",
+     "arm": "matched",
+     "mstar_over_engine_c1": 1.59,
+     "mstar_over_engine_peak": 1.38
+    },
+    {
+     "c1_throughput_per_gpu": 9.54,
+     "c1_interactivity": 4.557,
+     "peak_throughput_per_gpu": 81.76,
+     "peak_concurrency": 128,
+     "engine": "mstar",
+     "arm": "samekernel"
+    },
+    {
+     "c1_throughput_per_gpu": 3.0,
+     "c1_interactivity": 5.035,
+     "peak_throughput_per_gpu": 39.25,
+     "peak_concurrency": 128,
+     "engine": "vllm-omni",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 3.18,
+     "mstar_over_engine_peak": 2.08
+    },
+    {
+     "c1_throughput_per_gpu": 7.43,
+     "c1_interactivity": 4.864,
+     "peak_throughput_per_gpu": 95.72,
+     "peak_concurrency": 64,
+     "engine": "sglang-omni",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 1.28,
+     "mstar_over_engine_peak": 0.85
+    }
+   ]
+  },
+  "text": {
+   "unit": "tok/s/GPU, interactivity tok/s/user",
+   "rows": [
+    {
+     "c1_throughput_per_gpu": 142.05,
+     "c1_interactivity": 297.472,
+     "peak_throughput_per_gpu": 1270.95,
+     "peak_concurrency": 128,
+     "engine": "mstar",
+     "arm": "matched"
+    },
+    {
+     "c1_throughput_per_gpu": 102.78,
+     "c1_interactivity": 220.454,
+     "peak_throughput_per_gpu": 1137.48,
+     "peak_concurrency": 128,
+     "engine": "vllm-omni",
+     "arm": "matched",
+     "mstar_over_engine_c1": 1.38,
+     "mstar_over_engine_peak": 1.12
+    },
+    {
+     "c1_throughput_per_gpu": 104.91,
+     "c1_interactivity": 235.358,
+     "peak_throughput_per_gpu": 1117.99,
+     "peak_concurrency": 64,
+     "engine": "sglang-omni",
+     "arm": "matched",
+     "mstar_over_engine_c1": 1.35,
+     "mstar_over_engine_peak": 1.14
+    },
+    {
+     "c1_throughput_per_gpu": 105.62,
+     "c1_interactivity": 229.898,
+     "peak_throughput_per_gpu": 2827.44,
+     "peak_concurrency": 128,
+     "engine": "vllm",
+     "arm": "matched",
+     "mstar_over_engine_c1": 1.34,
+     "mstar_over_engine_peak": 0.45
+    },
+    {
+     "c1_throughput_per_gpu": 129.09,
+     "c1_interactivity": 291.602,
+     "peak_throughput_per_gpu": 2755.23,
+     "peak_concurrency": 128,
+     "engine": "sglang",
+     "arm": "matched",
+     "mstar_over_engine_c1": 1.1,
+     "mstar_over_engine_peak": 0.46
+    },
+    {
+     "c1_throughput_per_gpu": 128.3,
+     "c1_interactivity": 279.518,
+     "peak_throughput_per_gpu": 1066.12,
+     "peak_concurrency": 64,
+     "engine": "mstar",
+     "arm": "samekernel"
+    },
+    {
+     "c1_throughput_per_gpu": 107.99,
+     "c1_interactivity": 234.218,
+     "peak_throughput_per_gpu": 1110.68,
+     "peak_concurrency": 128,
+     "engine": "vllm-omni",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 1.19,
+     "mstar_over_engine_peak": 0.96
+    },
+    {
+     "c1_throughput_per_gpu": 104.64,
+     "c1_interactivity": 234.815,
+     "peak_throughput_per_gpu": 1122.36,
+     "peak_concurrency": 64,
+     "engine": "sglang-omni",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 1.23,
+     "mstar_over_engine_peak": 0.95
+    },
+    {
+     "c1_throughput_per_gpu": 114.24,
+     "c1_interactivity": 251.606,
+     "peak_throughput_per_gpu": 2664.57,
+     "peak_concurrency": 128,
+     "engine": "vllm",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 1.12,
+     "mstar_over_engine_peak": 0.4
+    },
+    {
+     "c1_throughput_per_gpu": 129.16,
+     "c1_interactivity": 291.4,
+     "peak_throughput_per_gpu": 2734.08,
+     "peak_concurrency": 128,
+     "engine": "sglang",
+     "arm": "samekernel",
+     "mstar_over_engine_c1": 0.99,
+     "mstar_over_engine_peak": 0.39
+    }
+   ]
+  }
+ }
+}

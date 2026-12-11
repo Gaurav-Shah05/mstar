@@ -1,0 +1,29 @@
+--- /shared/bench-pareto-1204/omni-exp1207/mstar-x1211-1690/mstar/model/qwen3_omni/qwen3_omni_model.py	2026-12-09 20:11:53.367898479 +0000
++++ /shared/bench-pareto-1204/omni-exp1207/mstar-x1212-split/mstar/model/qwen3_omni/qwen3_omni_model.py	2026-12-10 03:53:55.124927414 +0000
+@@ -111,6 +111,7 @@
+ from mstar.model.qwen3_omni.video_reader import header_charged, install_budgeted_readers
+ from mstar.model.rebuild import RebuildPolicy
+ from mstar.model.submodule_base import ChunkingPolicy, NodeSubmodule
++from mstar.engine.resources.spec import CombinedSplit
+ from mstar.model.utils import Operation, TextOutput, WeightConverter, load_generation_defaults
+ from mstar.streaming.chunk_policy import FixedChunkPolicy
+ from mstar.streaming.topology import (
+@@ -260,6 +261,9 @@
+ # Qwen3OmniModel
+ # ---------------------------------------------------------------------------
+ 
++THINKER_MIXED_SPLIT = CombinedSplit(THINKER_MIXED, prefill_walks=("prefill_text", "prefill_audio", "prefill_vision"))
++
++
+ class Qwen3OmniModel(Model):
+     """Qwen3-Omni: Thinker + Talker + Code2Wav 3-partition streaming model."""
+ 
+@@ -396,6 +400,8 @@
+                 # captured plans split KV at the bucket's segment ceiling, ~230 MB here at bs=8.
+                 "workspace_mb": 256,
+             },
++            # a mixed step runs its decode rows on the decode kernel and its prompt rows on the prefill kernel
++            THINKER_ATTN: {"splits": (THINKER_MIXED_SPLIT,)},
+             VISION_ATTN: {
+                 # Frames of 256 patches or more fill the largest captured bucket at this many, however many
+                 # requests share the step; a request with more runs alone and eagerly (`cg_key_info`).

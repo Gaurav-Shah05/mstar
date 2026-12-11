@@ -814,6 +814,7 @@ def _rank(*, leader: bool, parallel: bool = True) -> Worker:
     engine.can_offload = lambda node, rid: True
     engine.offload_request = lambda node, rid, affected_resources=None: engine.offload_attempts.append(node) or 1
     engine.owes_moves = lambda: False  # rank 0's journal holds no moves, so its teardowns go
+    engine.apply_held_corrections = lambda node: frozenset()  # the node verifies no drafts
     rank = make_worker(
         graph_runtime=_Queue(),
         engine_manager=SimpleNamespace(get_engine=lambda node: engine),
@@ -1561,7 +1562,7 @@ def test_under_debug_asserts_a_commit_moves_nothing_a_page_trail_carries(monkeyp
     config = KVReqConfig(kv_layout={"main": layout}, loop_caps={"decode": PAGE_SIZE})
     lead._runner.ingest_request("r", {"kv": config}, 1)
     assert _admits(leader, "r")
-    step = KVStep(segments=(Segment("r", "main", 3 * PAGE_SIZE),), retention={("r", "main"): window})
+    step = KVStep(segments=(Segment("r", "main", 3 * PAGE_SIZE),))
     assert leader.admit(step, _ctx("r")).ok
     leader.plan(step, _ctx("r"))
     trail = leader.page_trail()

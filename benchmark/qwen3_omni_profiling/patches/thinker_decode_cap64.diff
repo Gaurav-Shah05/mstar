@@ -1,0 +1,13 @@
+diff --git a/mstar/model/qwen3_omni/submodules.py b/mstar/model/qwen3_omni/submodules.py
+index cf6eeabf4..302b30d56 100644
+--- a/mstar/model/qwen3_omni/submodules.py
++++ b/mstar/model/qwen3_omni/submodules.py
+@@ -951,7 +951,7 @@ class ThinkerSubmodule(ARNodeSubmodule):
+                     input_seq_len=1,
+                     input_ids=torch.zeros((1,), dtype=torch.long, device=device),
+                 ),
+-                capture_batch_sizes=[1, 2, 4, 8, 16, 32],
++                capture_batch_sizes=[1, 2, 4, 8, 16, 32, 48, 64],
+             ) for walk in (THINKER_TEXT_DECODE, "thinker_decode")),
+             PackedAcceleratorGraphConfig(
+                 capture_graph_walk="prefill_text",
