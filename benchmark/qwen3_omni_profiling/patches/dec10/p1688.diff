@@ -1,0 +1,129 @@
+diff --git a/mstar/model/qwen3_omni/qwen3_omni_model.py b/mstar/model/qwen3_omni/qwen3_omni_model.py
+index 0a6670945..a0e93d0b4 100644
+--- a/mstar/model/qwen3_omni/qwen3_omni_model.py
++++ b/mstar/model/qwen3_omni/qwen3_omni_model.py
+@@ -400,8 +400,8 @@ class Qwen3OmniModel(Model):
+                 "workspace_mb": 256,
+             },
+             VISION_ATTN: {
+-                # Frames of 256 patches or more fill the largest captured bucket at this many; a step with more
+-                # frames runs the block loop eagerly (`PackedBlockLoopEncoder._fits_capture`).
++                # Frames of 256 patches or more fill the largest captured bucket at this many, however many
++                # requests share the step; a request with more runs alone and eagerly (`cg_key_info`).
+                 "max_segments_per_step": VisionEncoderSubmodule.BLOCK_LOOP_PATCH_BUCKETS[-1] // 256,
+                 # FA2's split-KV partials at the 8192-patch bucket: ~95 MB.
+                 "workspace_mb": 128,
+diff --git a/mstar/model/qwen3_omni/submodules.py b/mstar/model/qwen3_omni/submodules.py
+index e79d98878..6ac79a0a9 100644
+--- a/mstar/model/qwen3_omni/submodules.py
++++ b/mstar/model/qwen3_omni/submodules.py
+@@ -167,15 +167,19 @@ class VisionEncoderSubmodule(PackedBlockLoopEncoder):
+     call. Grid maths runs in ``prepare_inputs`` and each frame is one segment
+     of the node's ragged-attention step, so the only size the tower sees
+     change is its patch count. The block loop is captured (eager, the tower
+-    is launch-bound), one request per replay; a request with more frames than
+-    a replay plans runs it eagerly. On top of the shared encoder, the
+-    captured region also returns the hidden states after each deepstack block.
++    is launch-bound), the step's requests packed in one replay. A request too
++    large for a replay gets a step of its own (`cg_key_info`) and runs its
++    block loop eagerly. On top of the shared encoder, the captured region
++    also returns the hidden states after each deepstack block.
+     """
+ 
+-    # Patch-count buckets, one request per replay. A larger request runs eagerly.
++    # Patch-count buckets of one replay. A larger request runs eagerly.
+     # 8192 covers 1920x1080; sizing a 16384 or 32768 graph doesn't fit beside
+     # the Thinker on an 80 GB GPU.
+     BLOCK_LOOP_PATCH_BUCKETS = [256, 512, 1024, 2048, 4096, 8192]
++    # Requests share one replay, as Qwen3.5's encoder: a burst of image requests
++    # pays the tower's per-step cost once per this many, not per image.
++    MAX_BATCH_SIZE = 8
+     # Not compiled: the block loop is captured, and around it the forward
+     # takes the frame lengths, so a compiled wrapper would recompile per
+     # frame count while the prefix cache holds what earlier graphs computed.
+@@ -200,6 +204,20 @@ class VisionEncoderSubmodule(PackedBlockLoopEncoder):
+         """The step's one image or video grid, off its metadata (``VISION_GRID``)."""
+         return [tuple(fwd_info.step_metadata[VISION_GRID])]
+ 
++    def split_batches_by_capture_key(self, graph_walk: str) -> bool:
++        return True
++
++    def cg_key_info(self, graph_walk: str, per_request_info: dict, **kwargs: Any) -> Any:
++        """The scheduler's group: requests that each fit a replay pack together
++        (None); one too large (most videos) is a group of its own, as in
++        Qwen3.5's encoder, so its eager step holds back no other request's
++        embeddings."""
++        def too_large(info: CurrentForwardPassInfo) -> bool:
++            grid = self.grids(info)
++            return not self._fits_replay(sum(t * h * w for t, h, w in grid), sum(t for t, _, _ in grid))
++
++        return tuple(rid for rid, info in per_request_info.items() if too_large(info)) or None
++
+     def prepare_inputs(
+         self,
+         graph_walk: str,
+diff --git a/test/modular/test_qwen3_omni_encoders.py b/test/modular/test_qwen3_omni_encoders.py
+index 13cb2fa00..b9e86fdcc 100644
+--- a/test/modular/test_qwen3_omni_encoders.py
++++ b/test/modular/test_qwen3_omni_encoders.py
+@@ -281,12 +281,13 @@ def test_a_vision_row_refuses_pixels_its_grid_does_not_count(vision_pair):
+         sub.prepare_inputs("prefill_vision", _fwd(grid=[1, 4, 6]), {"pixel_values": [torch.randn(20, patch_numel)]})
+ 
+ 
+-def test_two_requests_in_one_vision_step_each_get_their_rows(vision_pair):
++@pytest.mark.parametrize("replayed", [False, True], ids=["eager", "replayed"])
++def test_two_requests_in_one_vision_step_each_get_their_rows(vision_pair, replayed):
+     """Packed in one step, each request gets its own slice of the embeddings
+-    and of every deepstack feature. Qwen3-Omni serves one request a step; this
+-    pins the shared encoder's split (Qwen3.5 packs eight) on the outputs a
+-    tower with deepstack adds."""
++    and of every deepstack feature, the block loop run eagerly or replayed
++    once for both."""
+     hf, sub, ragged = vision_pair
++    assert sub.max_batch_size("prefill_vision") > 1
+     patch_numel = 3 * VISION["temporal_patch_size"] * VISION["patch_size"] ** 2
+     grids = [[1, 4, 6], [3, 4, 4]]
+     pixels = [torch.randn(math.prod(g), patch_numel) for g in grids]
+@@ -298,7 +299,12 @@ def test_two_requests_in_one_vision_step_each_get_their_rows(vision_pair):
+     ragged.plan(step)
+     with torch.no_grad(), _opened(sub, step, "ab"):
+         packed = sub.preprocess("prefill_vision", None, rows)
+-        out = sub.forward_batched("prefill_vision", _engine_inputs("ab"), **packed)
++        engine_inputs, runner = _engine_inputs("ab"), RegionRunner(sub)
++        engine_inputs.piecewise_runners = {VISION_BLOCK_LOOP: runner}
++        if replayed:
++            engine_inputs.piecewise_leases = {VISION_BLOCK_LOOP: object()}
++        out = sub.forward_batched("prefill_vision", engine_inputs, **packed)
++        assert [c["request_ids"] for c in runner.calls] == ([["a", "b"]] if replayed else [])
+         for rid, p, g in zip("ab", pixels, grids, strict=True):
+             want = hf(p, grid_thw=torch.tensor([g]))
+             torch.testing.assert_close(out[rid]["vision_embeds"][0], want.pooler_output, atol=1e-4, rtol=1e-4)
+@@ -306,6 +312,28 @@ def test_two_requests_in_one_vision_step_each_get_their_rows(vision_pair):
+                 torch.testing.assert_close(got, ref, atol=1e-4, rtol=1e-4)
+ 
+ 
++def test_a_vision_request_too_large_for_a_replay_gets_a_step_of_its_own(vision_pair):
++    """Requests that fit a replay share a step; one past the top patch bucket
++    or the segment ceiling is a scheduler group of its own, so the others'
++    embeddings don't wait on its eager block loop."""
++    from mstar.testing_utils.engine import make_engine, make_mgmt
++
++    _, sub, ragged = vision_pair
++    top = sub.BLOCK_LOOP_PATCH_BUCKETS[-1]
++    image, wide = _fwd(grid=[1, 4, 6]), _fwd(grid=[1, 4, top // 4 + 2])
++    frames = _fwd(grid=[ragged.max_segments_per_step + 1, 4, 4])
++    assert sub.cg_key_info("prefill_vision", {1: image}) is None
++    assert sub.cg_key_info("prefill_vision", {2: wide}) == (2,)
++    assert sub.cg_key_info("prefill_vision", {3: frames}) == (3,)
++
++    engine = make_engine(
++        _submodules={"vision_encoder": make_mgmt(sub, piecewise_runners={VISION_BLOCK_LOOP: object()})},
++    )
++    assert engine.splits_by_capture_key("vision_encoder", "prefill_vision")
++    assert engine.capture_group("vision_encoder", "prefill_vision", 2, wide) == (2,)
++    assert engine.capture_group("vision_encoder", "prefill_vision", 1, image) is None
++
++
+ def test_vision_capture_refuses_more_frames_than_a_replay_plans(vision_pair):
+     """A request with more frames than the resource's per-step ceiling
+     takes no lease, so its block loop runs eagerly."""

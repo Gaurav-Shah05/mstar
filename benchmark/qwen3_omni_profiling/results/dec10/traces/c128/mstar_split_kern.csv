@@ -1,0 +1,122 @@
+Time (%),Total Time (ns),Instances,Avg (ns),Med (ns),Min (ns),Max (ns),StdDev (ns),Name
+57.3,21271574464,179712,118364.8,,10368,351615,,fused_moe_kernel
+8.6,3205321619,80448,39843.4,,9120,50048,,"void flashinfer::BatchPrefillWithPagedKVCacheKernel<(bool)1, flashinfer::KernelTraits<(flashinfer::MaskMode)0, (unsigned int)16, (unsigned int)1, (unsigned int)2, (unsigned int)8, (unsigned int)8, (unsigned int)1, (unsigned int)4, (flashinfer::PosEncodingMode)0, __nv_bfloat16, __nv_bfloat16, __nv_bfloat16, float, int, flashinfer::DefaultAttention<(bool)0, (bool)0, (bool)0, (bool)0>, (bool)1>, PagedParams>(T3)"
+6.1,2279075957,9408,242248.7,,11360,355968,,"void flashinfer::PrefillWithKVCacheKernel<flashinfer::SparseCollectiveMainloop<PagedParams::AdditionalParams, flashinfer::AttentionKernelTraits<(bool)0, (int)128, (int)128, (int)128, (int)96, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>, (bool)1, (bool)0>, flashinfer::CollectiveEpilogue<flashinfer::AttentionKernelTraits<(bool)0, (int)128, (int)128, (int)128, (int)96, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>>, flashinfer::AttentionKernelTraits<(bool)0, (int)128, (int)128, (int)128, (int)96, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>, (bool)0, (bool)1, flashinfer::BatchPrefillPersistentTileScheduler<int>, (bool)0>(T1::Params, T2::Params, T6::Params)"
+3.7,1371937641,172421,7956.9,,4704,160800,,triton_tem_fused_mm_t_0
+2.5,935819590,84000,11140.7,,10208,31551,,triton_tem_fused_mm_t_view_0
+1.9,707432513,89856,7873.0,,1568,58976,,_qk_norm_rope_kv_kernel
+1.5,565347753,179712,3145.9,,2016,9184,,kernel_cutlass_kernel_flashinfernormkernelsfused_add_rmsnormFusedAddRMSNormKernel_object_at__tensorptrbf16gmemalign128oi64204820481_tensorptrbf16gmemalign128oi64204820481_tensorptrbf16gme_0
+1.3,477425154,6672,71556.5,,17504,130816,,nvjet_tst_192x192_64x4_2x1_v_bz_coopB_bias_TNN
+1.2,427867559,13821,30957.8,,1824,39169,,"void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+1.1,399012769,7344,54331.8,,29376,73984,,nvjet_tst_320x128_64x3_1x2_h_bz_coopB_TNT
+1.0,385243296,89856,4287.3,,1504,24672,,act_and_mul_kernel
+1.0,379001585,3024,125331.2,,115296,148480,,nvjet_tst_160x192_64x4_1x2_h_bz_coopB_bias_TNN
+1.0,376373133,89856,4188.6,,1600,20769,,moe_sum_reduce_kernel
+1.0,366207458,3375,108505.9,,19488,150175,,"void flashinfer::PrefillWithKVCacheKernel<flashinfer::CollectiveMainloop<RaggedParams::AdditionalParams, flashinfer::AttentionKernelTraits<(bool)1, (int)128, (int)128, (int)128, (int)192, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>, (bool)0>, flashinfer::CollectiveEpilogue<flashinfer::AttentionKernelTraits<(bool)1, (int)128, (int)128, (int)128, (int)192, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>>, flashinfer::AttentionKernelTraits<(bool)1, (int)128, (int)128, (int)128, (int)192, (int)2, cutlass::bfloat16_t, cutlass::bfloat16_t, cutlass::bfloat16_t, int, flashinfer::StandardAttention>, (bool)0, (bool)0, flashinfer::BatchPrefillPersistentTileScheduler<int>, (bool)0>(T1::Params, T2::Params, T6::Params)"
+1.0,353106022,80448,4389.2,,2176,5920,,"void flashinfer::PersistentVariableLengthMergeStatesKernel<(unsigned int)8, (unsigned int)16, (unsigned int)8, (unsigned int)4, __nv_bfloat16, __nv_bfloat16, int>(T5 *, float *, T7 *, T6 *, float *, unsigned int, unsigned int *, unsigned int)"
+0.9,342960021,14524,23613.3,,3136,33536,,"void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 12)]::operator ()() const::[lambda(c10::BFloat16) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.8,308993528,3186,96984.8,,50017,120576,,nvjet_tst_192x192_64x4_1x2_h_bz_coopB_bias_TNN
+0.8,302366841,1817,166409.9,,164032,173793,,nvjet_tst_192x128_64x5_2x1_v_bz_coopB_TNT
+0.8,291198486,80208,3630.5,,2592,5184,,"void mstar::moe::moe_align_block_size_single_block_kernel<long>(const T1 *, int *, int *, int *, int, int, unsigned long, int)"
+0.7,273528026,5856,46709.0,,41216,57376,,nvjet_tst_256x128_64x4_1x2_h_bz_coopA_TNT
+0.7,256273154,89424,2865.8,,2528,5504,,_router_topk_kernel
+0.6,237325883,6946,34167.3,,2240,45121,,"void at::native::<unnamed>::CatArrayBatchedCopy<at::native::<unnamed>::OpaqueType<(unsigned int)4>, unsigned int, (int)3, (int)64, (int)64>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.6,222931478,6750,33026.9,,5120,41824,,"void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.5,170807602,6750,25304.8,,2944,31712,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctor_add<float>, std::array<char *, (unsigned long)3>>(int, T2, T3)"
+0.5,169634343,40559,4182.4,,576,14368,,"void at::native::vectorized_elementwise_kernel<(int)8, at::native::FillFunctor<c10::BFloat16>, std::array<char *, (unsigned long)1>>(int, T2, T3)"
+0.5,168225838,7250,23203.6,,4672,31616,,"void at::native::<unnamed>::vectorized_layer_norm_kernel<c10::BFloat16, float, (bool)0>(int, T2, const T1 *, const T1 *, const T1 *, T2 *, T2 *, T1 *)"
+0.4,136168669,3375,40346.3,,5376,51937,,"void at::native::vectorized_elementwise_kernel<(int)8, at::native::GeluCUDAKernelImpl(at::TensorIteratorBase &, at::native::GeluType)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 4)]::operator ()() const::[lambda(c10::BFloat16) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.3,112651684,6750,16689.1,,2592,20320,,"void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::neg_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 2)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.2,90347858,7642,11822.5,,960,18720,,"void at::native::vectorized_elementwise_kernel<(int)8, at::native::bfloat16_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda(float) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.2,83551242,6875,12152.9,,2432,14688,,"void at::native::vectorized_elementwise_kernel<(int)8, at::native::CUDAFunctor_add<c10::BFloat16>, std::array<char *, (unsigned long)3>>(int, T2, T3)"
+0.2,70407647,9216,7639.7,,4416,10592,,"void mstar::moe::moe_align_block_size_kernel<long>(const T1 *, int *, int *, int *, int, int, int, int, unsigned long, int *, int)"
+0.1,50551366,24856,2033.8,,960,5920,,"void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)], std::array<char *, (unsigned long)2>, (int)4, TrivialOffsetCalculator<(int)1, unsigned int>, TrivialOffsetCalculator<(int)1, unsigned int>, at::native::memory::LoadWithCast<(int)1>, at::native::memory::StoreWithCast<(int)1>>(int, T1, T2, T4, T5, T6, T7)"
+0.1,40067946,9216,4347.7,,1984,6048,,"void mstar::moe::count_and_sort_expert_tokens_kernel<long>(const T1 *, int *, int *, unsigned long, int)"
+0.1,37987187,2568,14792.5,,1344,50944,,"void at::native::<unnamed>::CatArrayBatchedCopy_vectorized<at::native::<unnamed>::OpaqueType<(unsigned int)2>, unsigned int, (int)1, (int)128, (int)1, (int)16, (int)8>(char *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.1,22701806,1676,13545.2,,3424,15264,,_argmax_partials_kernel
+0.0,17635363,125,141082.9,,19104,189568,,"void at::native::elementwise_kernel<(int)128, (int)4, void at::native::gpu_kernel_impl<at::native::BinaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.0,12361719,3375,3662.7,,1152,5696,,_zero_rows_from
+0.0,12302683,196,62768.8,,11616,73184,,"void flashinfer::sampling::RadixTopKRenormProbKernel_MultiCTA<(unsigned int)1024, (unsigned int)4, (bool)0, (bool)0, float, int>(T5 *, T5 *, T6 *, unsigned int, unsigned int, unsigned int, flashinfer::sampling::RadixRowState *, unsigned int, unsigned int)"
+0.0,11466562,196,58502.9,,13312,76929,,"void flashinfer::sampling::TopPSamplingFromProbKernel<(unsigned int)1024, (cub::_V_300600_SM_900::BlockScanAlgorithm)2, (cub::_V_300600_SM_900::BlockReduceAlgorithm)2, (unsigned int)4, (bool)1, float, int>(T6 *, T7 *, bool *, T7 *, float *, float, unsigned int, unsigned long *, unsigned long, unsigned long *, unsigned long, unsigned int, unsigned int)"
+0.0,10342762,162,63844.2,,61727,71360,,nvjet_tst_144x192_64x5_2x1_v_bz_coopB_bias_TNN
+0.0,9831680,196,50161.6,,7680,63776,,_split_partials_kernel
+0.0,8883249,132,67297.3,,48000,104832,,nvjet_tst_256x128_64x4_1x2_h_bz_coopA_bias_TNT
+0.0,8387059,196,42791.1,,5088,51936,,_split_write_kernel
+0.0,7521168,3708,2028.4,,1536,3584,,"void at::native::_scatter_gather_elementwise_kernel<(int)128, (int)8, void at::native::_cuda_scatter_gather_internal_kernel<(bool)0, at::native::OpaqueType<(int)8>, long>::operator ()<at::native::TensorAssign>(at::TensorIterator &, long, long, long, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.0,7369273,310,23771.8,,10560,93152,,nvjet_tst_144x128_64x6_1x2_h_bz_coopA_bias_TNN
+0.0,6942832,913,7604.4,,1664,10912,,"void at::native::<unnamed>::indexSelectSmallIndex<c10::BFloat16, long, unsigned int, (int)2, (int)2, (int)-2>(at::cuda::detail::TensorInfo<T1, T3>, at::cuda::detail::TensorInfo<const T1, T3>, at::cuda::detail::TensorInfo<const T2, T3>, int, int, T3, long)"
+0.0,6808848,72,94567.3,,89696,101472,,nvjet_tst_192x160_64x4_2x1_v_bz_coopB_bias_TNT
+0.0,6583025,613,10739.0,,1696,20384,,"void at::native::<unnamed>::CatArrayBatchedCopy<at::native::<unnamed>::OpaqueType<(unsigned int)4>, unsigned int, (int)2, (int)64, (int)64>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,6271273,588,10665.4,,2816,16704,,triton_poi_fused_add_copy__0
+0.0,6226446,125,49811.6,,9504,60544,,"void at::native::reduce_kernel<(int)128, (int)4, at::native::ReduceOp<float, at::native::func_wrapper_t<float, at::native::sum_functor<float, float, float>::operator ()(at::TensorIterator &)::[lambda(float, float) (instance 1)]>, unsigned int, float, (int)4, (int)4>>(T3)"
+0.0,6205041,3771,1645.5,,1280,2880,,"void at::native::index_elementwise_kernel<(int)128, (int)4, void at::native::index_copy_kernel_impl<at::native::OpaqueType<(int)8>>(at::TensorIterator &, long, long, long)::[lambda(int) (instance 1)]>(long, T3)"
+0.0,5713547,500,11427.1,,2624,14752,,"void at::native::vectorized_elementwise_kernel<(int)8, at::native::GeluCUDAKernelImpl(at::TensorIteratorBase &, at::native::GeluType)::[lambda() (instance 2)]::operator ()() const::[lambda() (instance 4)]::operator ()() const::[lambda(c10::BFloat16) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,5091340,100,50913.4,,47137,58976,,nvjet_tst_256x128_64x4_4x1_v_bz_coopA_bias_TNT
+0.0,5044585,1393,3621.4,,1184,29824,,"void at::native::vectorized_gather_kernel<(int)16, long>(char *, char *, T2 *, int, long, long, long, long, bool)"
+0.0,4874504,1872,2603.9,,1856,5760,,kernel_cutlass_kernel_flashinfernormkernelsrmsnormRMSNormKernel_object_at__tensorptrbf16gmemalign128oi64204820481_tensorptrbf16gmemalign16o20481_tensorptrbf16gmemalign128oi64204820481___T_0
+0.0,4709609,215,21905.2,,1376,34977,,"void at::native::<unnamed>::CatArrayBatchedCopy_contig<at::native::<unnamed>::OpaqueType<(unsigned int)8>, unsigned int, (int)1, (int)128, (int)1>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,4358498,295,14774.6,,7424,23072,,nvjet_tst_144x64_64x8_1x2_h_bz_bias_TNN
+0.0,4200326,40,105008.1,,99872,111840,,nvjet_tst_192x176_64x4_2x1_v_bz_coopB_bias_TNT
+0.0,4191528,1676,2500.9,,1632,3776,,triton_poi_fused__to_copy_cat_cos_expand_mul_select_sin_slice_squeeze_transpose_unsqueeze_0
+0.0,3724421,76,49005.5,,42464,89856,,nvjet_tst_128x224_64x4_2x1_v_bz_coopA_bias_TNT
+0.0,3669001,72,50958.3,,46912,53856,,nvjet_tst_256x128_64x4_4x2_h_bz_coopA_bias_TNT
+0.0,3526472,1676,2104.1,,1504,2944,,triton_poi_fused_embedding_1
+0.0,2874887,60,47914.8,,45312,52480,,nvjet_tst_192x160_64x4_1x2_h_bz_coopB_bias_TNT
+0.0,2813898,432,6513.7,,3296,9760,,_route_align_kernel
+0.0,2715461,240,11314.4,,1376,24800,,"void at::native::<unnamed>::CatArrayBatchedCopy_vectorized<at::native::<unnamed>::OpaqueType<(unsigned int)4>, unsigned int, (int)1, (int)128, (int)1, (int)16, (int)4>(char *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,2558695,2184,1171.6,,832,2112,,"void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(float) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.0,2484419,1792,1386.4,,1088,2208,,"void at::native::<unnamed>::CatArrayBatchedCopy<at::native::<unnamed>::OpaqueType<(unsigned int)8>, unsigned int, (int)1, (int)64, (int)64>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,2246242,1676,1340.2,,960,2656,,_argmax_combine_kernel
+0.0,2208868,24,92036.2,,63872,100736,,nvjet_tst_128x160_64x5_2x1_v_bz_coopA_bias_TNT
+0.0,2191237,1872,1170.5,,1056,2048,,"void at::native::vectorized_elementwise_kernel<(int)2, at::native::CUDAFunctorOnSelf_add<long>, std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,2108132,135,15615.8,,14272,18208,,nvjet_tst_112x128_64x7_1x2_h_bz_bias_TNN
+0.0,1804608,1988,907.8,,736,1632,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<bool>, std::array<char *, (unsigned long)1>>(int, T2, T3)"
+0.0,1800646,1792,1004.8,,832,1568,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::CUDAFunctorOnSelf_add<float>, std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,1623812,16,101488.2,,95808,108160,,nvjet_tst_256x128_64x4_2x1_v_bz_coopA_bias_TNT
+0.0,1450049,196,7398.2,,2720,9952,,triton_poi_fused_cat_0
+0.0,1435205,28,51257.3,,39233,82049,,nvjet_tst_128x192_64x5_2x1_v_bz_coopB_bias_TNN
+0.0,1329729,897,1482.4,,1216,2400,,"void at::native::<unnamed>::CatArrayBatchedCopy_alignedK_contig<at::native::<unnamed>::OpaqueType<(unsigned int)4>, unsigned int, (int)2, (int)128, (int)1, (int)16>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,1306724,17,76866.1,,28224,83552,,nvjet_tst_192x128_64x5_2x1_v_bz_coopB_bias_TNT
+0.0,1281633,1792,715.2,,576,992,,"void <unnamed>::elementwise_kernel_with_index<int, at::native::arange_cuda_out(const c10::Scalar &, const c10::Scalar &, const c10::Scalar &, at::Tensor &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(long) (instance 1)]>(T1, T2, function_traits<T2>::result_type *)"
+0.0,1071233,896,1195.6,,992,1472,,"void at::native::<unnamed>::CatArrayBatchedCopy_alignedK_contig<at::native::<unnamed>::OpaqueType<(unsigned int)8>, unsigned int, (int)1, (int)128, (int)1, (int)16>(T1 *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,1015681,24,42320.0,,39040,48192,,nvjet_tst_128x256_64x4_1x1_h_bz_coopA_bias_TNN
+0.0,850084,22,38640.2,,26336,43680,,nvjet_tst_128x160_64x5_1x2_h_bz_coopA_bias_TNT
+0.0,762722,20,38136.1,,36128,40832,,nvjet_tst_176x128_64x5_2x1_v_bz_coopA_bias_TNN
+0.0,751936,321,2342.5,,1888,3872,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::cos_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 2)]::operator ()() const::[lambda() (instance 2)]::operator ()() const::[lambda(float) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,734785,321,2289.0,,1824,3072,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::sin_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 2)]::operator ()() const::[lambda() (instance 2)]::operator ()() const::[lambda(float) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,732069,17,43062.9,,39168,46368,,nvjet_tst_128x256_64x4_1x2_h_bz_coopA_bias_TNN
+0.0,662785,12,55232.1,,40064,86048,,nvjet_tst_128x208_64x5_2x1_v_bz_coopA_bias_TNT
+0.0,584380,392,1490.8,,1216,2304,,"void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::TensorIteratorBase &)::[lambda() (instance 3)]::operator ()() const::[lambda() (instance 4)]::operator ()() const::[lambda(long) (instance 1)], std::array<char *, (unsigned long)2>, (int)4, TrivialOffsetCalculator<(int)1, unsigned int>, TrivialOffsetCalculator<(int)1, unsigned int>, at::native::memory::LoadWithCast<(int)1>, at::native::memory::StoreWithCast<(int)1>>(int, T1, T2, T4, T5, T6, T7)"
+0.0,529506,250,2118.0,,1344,3392,,"void at::native::<unnamed>::CatArrayBatchedCopy_vectorized<at::native::<unnamed>::OpaqueType<(unsigned int)4>, unsigned int, (int)2, (int)128, (int)1, (int)16, (int)4>(char *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,517026,12,43085.5,,42336,43712,,nvjet_tst_192x144_64x5_1x2_h_bz_coopB_bias_TNT
+0.0,494945,392,1262.6,,960,1760,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::AUnaryFunctor<float, float, float, at::native::binary_internal::MulFunctor<float>>, std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,440032,240,1833.5,,1376,2816,,"void at::native::<unnamed>::CatArrayBatchedCopy_vectorized<at::native::<unnamed>::OpaqueType<(unsigned int)8>, unsigned int, (int)1, (int)128, (int)1, (int)16, (int)2>(char *, at::native::<unnamed>::CatArrInputTensorMetadata<T1, T2, T4, T5>, at::native::<unnamed>::TensorSizeStride<T2, (unsigned int)4>, int, T2)"
+0.0,406723,8,50840.4,,47968,54561,,nvjet_tst_384x64_64x3_2x1_v_bz_coopB_bias_TNN
+0.0,361222,196,1843.0,,1504,2400,,_split_combine_kernel
+0.0,358272,448,799.7,,736,960,,"void at::native::vectorized_elementwise_kernel<(int)2, at::native::FillFunctor<long>, std::array<char *, (unsigned long)1>>(int, T2, T3)"
+0.0,319750,196,1631.4,,1312,2143,,"void at::native::vectorized_elementwise_kernel<(int)4, void at::native::compare_scalar_kernel<int>(at::TensorIteratorBase &, at::native::<unnamed>::OpType, T1)::[lambda(int) (instance 1)], std::array<char *, (unsigned long)2>>(int, T2, T3)"
+0.0,317089,448,707.8,,672,928,,"void at::native::unrolled_elementwise_kernel<at::native::FillFunctor<long>, std::array<char *, (unsigned long)1>, (int)4, TrivialOffsetCalculator<(int)0, unsigned int>, TrivialOffsetCalculator<(int)1, unsigned int>, at::native::memory::LoadWithoutCast, at::native::memory::StoreWithoutCast>(int, T1, T2, T4, T5, T6, T7)"
+0.0,311840,196,1591.0,,1344,2208,,"void at::native::_scatter_gather_elementwise_kernel<(int)128, (int)8, void at::native::_cuda_scatter_fill_internal_kernel<at::native::OpaqueType<(int)1>, long>::operator ()<at::native::TensorAssign>(at::TensorIterator &, at::native::OpaqueType<(int)1>, long, long, long, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.0,303361,2,151680.5,,151424,151937,,triton_red_fused_mm_t_0
+0.0,249281,196,1271.8,,1088,2272,,"void at::native::unrolled_elementwise_kernel<at::native::CUDAFunctorOnSelf_add<int>, std::array<char *, (unsigned long)2>, (int)4, TrivialOffsetCalculator<(int)1, unsigned int>, TrivialOffsetCalculator<(int)1, unsigned int>, at::native::memory::LoadWithoutCast, at::native::memory::StoreWithoutCast>(int, T1, T2, T4, T5, T6, T7)"
+0.0,236993,20,11849.6,,10752,13056,,nvjet_tst_64x64_64x13_2x1_v_bz_bias_TNT
+0.0,235584,8,29448.0,,26752,31616,,nvjet_tst_176x64_64x7_2x1_v_bz_bias_TNN
+0.0,229185,194,1181.4,,1088,1792,,"void at::native::elementwise_kernel<(int)128, (int)2, void at::native::gpu_kernel_impl_nocast<at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(bool, int, int) (instance 1)]>(at::TensorIteratorBase &, const T1 &)::[lambda(int) (instance 1)]>(int, T3)"
+0.0,206785,8,25848.1,,15969,33376,,nvjet_tst_192x128_64x5_1x2_h_bz_coopB_bias_TNT
+0.0,182905,31,5900.2,,1824,9760,,"void at::native::<unnamed>::indexSelectSmallIndex<long, long, unsigned int, (int)1, (int)1, (int)-2>(at::cuda::detail::TensorInfo<T1, T3>, at::cuda::detail::TensorInfo<const T1, T3>, at::cuda::detail::TensorInfo<const T2, T3>, int, int, T3, long)"
+0.0,178752,196,912.0,,800,1216,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::FillFunctor<int>, std::array<char *, (unsigned long)1>>(int, T2, T3)"
+0.0,171296,8,21412.0,,20928,22080,,nvjet_tst_128x96_64x7_1x2_h_bz_bias_TNT
+0.0,153632,4,38408.0,,37888,39008,,nvjet_tst_192x128_64x5_4x1_v_bz_coopB_bias_TNT
+0.0,152992,4,38248.0,,37600,38912,,nvjet_tst_192x112_64x5_1x2_h_bz_coopB_bias_TNT
+0.0,152577,4,38144.2,,37408,39104,,nvjet_tst_256x96_64x4_2x1_v_bz_coopA_bias_TNT
+0.0,144320,4,36080.0,,35488,37056,,nvjet_tst_192x96_64x5_1x2_h_bz_coopB_bias_TNT
+0.0,127360,4,31840.0,,31616,32064,,nvjet_tst_128x144_64x6_4x1_v_bz_coopA_bias_TNT
+0.0,116224,4,29056.0,,27840,31872,,nvjet_tst_256x64_64x5_2x1_v_bz_bias_TNT
+0.0,79072,4,19768.0,,18976,20832,,nvjet_tst_64x168_64x7_2x1_v_bz_bias_TNT
+0.0,77952,4,19488.0,,18496,20192,,nvjet_tst_128x80_64x8_1x2_h_bz_bias_TNT
+0.0,68320,4,17080.0,,15712,17728,,nvjet_tst_128x64_64x8_4x1_v_bz_bias_TNT
+0.0,63072,4,15768.0,,14944,16384,,nvjet_tst_64x112_64x9_2x1_v_bz_bias_TNT
+0.0,42848,2,21424.0,,20992,21856,,nvjet_tst_128x256_64x4_2x4_v_bz_coopA_bias_TNN
+0.0,25536,2,12768.0,,12288,13248,,nvjet_tst_128x128_64x6_1x2_h_bz_bias_TNT
+0.0,16256,1,16256.0,,16256,16256,,nvjet_tst_192x128_64x5_2x4_v_bz_coopB_bias_TNT
+0.0,2496,2,1248.0,,1216,1280,,"void at::native::vectorized_elementwise_kernel<(int)4, at::native::<unnamed>::where_kernel_impl(at::TensorIterator &)::[lambda() (instance 1)]::operator ()() const::[lambda() (instance 7)]::operator ()() const::[lambda(bool, int, int) (instance 1)], std::array<char *, (unsigned long)4>>(int, T2, T3)"

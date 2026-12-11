@@ -1,0 +1,249 @@
+{
+ "thinker_device": 1,
+ "window_s": 30.63051311,
+ "nvtx_ranges": 133438,
+ "gaps": 1236,
+ "gap_ms": 2596.365971,
+ "by_range": [
+  {
+   "range": "worker[worker_1].node[vision_encoder].graph_walk[prefill_vision]",
+   "overlap_ms": 1913.8,
+   "share_of_gap_time": 0.737,
+   "gaps_touched": 923
+  },
+  {
+   "range": "worker.gpu_thread.exec",
+   "overlap_ms": 1698.9,
+   "share_of_gap_time": 0.654,
+   "gaps_touched": 1212
+  },
+  {
+   "range": "engine.forward",
+   "overlap_ms": 1295.8,
+   "share_of_gap_time": 0.499,
+   "gaps_touched": 1043
+  },
+  {
+   "range": "engine.vision_encoder.prefill_vision.bs1",
+   "overlap_ms": 1116.3,
+   "share_of_gap_time": 0.43,
+   "gaps_touched": 923
+  },
+  {
+   "range": "worker.gpu_thread.prepare_inputs",
+   "overlap_ms": 849.2,
+   "share_of_gap_time": 0.327,
+   "gaps_touched": 563
+  },
+  {
+   "range": "engine.prepare_inputs.bs1",
+   "overlap_ms": 769.4,
+   "share_of_gap_time": 0.296,
+   "gaps_touched": 419
+  },
+  {
+   "range": "worker[worker_1].node[Thinker].graph_walk[thinker_mixed]",
+   "overlap_ms": 659.9,
+   "share_of_gap_time": 0.254,
+   "gaps_touched": 310
+  },
+  {
+   "range": "worker.await_gpu",
+   "overlap_ms": 590.8,
+   "share_of_gap_time": 0.228,
+   "gaps_touched": 520
+  },
+  {
+   "range": "worker.postprocess_batch",
+   "overlap_ms": 517.9,
+   "share_of_gap_time": 0.199,
+   "gaps_touched": 467
+  },
+  {
+   "range": "worker.await_admit_settled",
+   "overlap_ms": 444.3,
+   "share_of_gap_time": 0.171,
+   "gaps_touched": 521
+  },
+  {
+   "range": "worker.process_messages",
+   "overlap_ms": 410.1,
+   "share_of_gap_time": 0.158,
+   "gaps_touched": 640
+  },
+  {
+   "range": "worker.gpu_submit_queued",
+   "overlap_ms": 313.8,
+   "share_of_gap_time": 0.121,
+   "gaps_touched": 377
+  },
+  {
+   "range": "worker.submit_spec.launch_wait",
+   "overlap_ms": 311.8,
+   "share_of_gap_time": 0.12,
+   "gaps_touched": 377
+  },
+  {
+   "range": "worker.postprocess.runtime",
+   "overlap_ms": 276.7,
+   "share_of_gap_time": 0.107,
+   "gaps_touched": 381
+  },
+  {
+   "range": "worker.schedule_yield_away",
+   "overlap_ms": 140.6,
+   "share_of_gap_time": 0.054,
+   "gaps_touched": 231
+  },
+  {
+   "range": "conductor.run_loop",
+   "overlap_ms": 125.3,
+   "share_of_gap_time": 0.048,
+   "gaps_touched": 431
+  },
+  {
+   "range": "engine.plan.fresh",
+   "overlap_ms": 124.9,
+   "share_of_gap_time": 0.048,
+   "gaps_touched": 167
+  },
+  {
+   "range": "worker.plan_thread.await_commit",
+   "overlap_ms": 118.2,
+   "share_of_gap_time": 0.046,
+   "gaps_touched": 119
+  },
+  {
+   "range": "cg.replay.slot[1]",
+   "overlap_ms": 107.5,
+   "share_of_gap_time": 0.041,
+   "gaps_touched": 63
+  },
+  {
+   "range": "cg.replay.slot[0]",
+   "overlap_ms": 105.7,
+   "share_of_gap_time": 0.041,
+   "gaps_touched": 57
+  },
+  {
+   "range": "res.plan.vision_attn",
+   "overlap_ms": 99.0,
+   "share_of_gap_time": 0.038,
+   "gaps_touched": 423
+  },
+  {
+   "range": "worker.postprocess.prematerialize",
+   "overlap_ms": 98.6,
+   "share_of_gap_time": 0.038,
+   "gaps_touched": 404
+  },
+  {
+   "range": "conductor._do_ingest_request",
+   "overlap_ms": 59.7,
+   "share_of_gap_time": 0.023,
+   "gaps_touched": 88
+  },
+  {
+   "range": "worker.speculate",
+   "overlap_ms": 52.7,
+   "share_of_gap_time": 0.02,
+   "gaps_touched": 61
+  },
+  {
+   "range": "engine.admit",
+   "overlap_ms": 52.1,
+   "share_of_gap_time": 0.02,
+   "gaps_touched": 122
+  },
+  {
+   "range": "res.plan_fresh.thinker_attn",
+   "overlap_ms": 49.3,
+   "share_of_gap_time": 0.019,
+   "gaps_touched": 64
+  },
+  {
+   "range": "res.admit.thinker_kv",
+   "overlap_ms": 47.0,
+   "share_of_gap_time": 0.018,
+   "gaps_touched": 121
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs48",
+   "overlap_ms": 43.7,
+   "share_of_gap_time": 0.017,
+   "gaps_touched": 23
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs55",
+   "overlap_ms": 43.3,
+   "share_of_gap_time": 0.017,
+   "gaps_touched": 23
+  },
+  {
+   "range": "worker.poll_stream_buffers",
+   "overlap_ms": 42.2,
+   "share_of_gap_time": 0.016,
+   "gaps_touched": 531
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs51",
+   "overlap_ms": 39.7,
+   "share_of_gap_time": 0.015,
+   "gaps_touched": 20
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs52",
+   "overlap_ms": 35.4,
+   "share_of_gap_time": 0.014,
+   "gaps_touched": 22
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs53",
+   "overlap_ms": 34.4,
+   "share_of_gap_time": 0.013,
+   "gaps_touched": 19
+  },
+  {
+   "range": "engine.declare_step",
+   "overlap_ms": 32.8,
+   "share_of_gap_time": 0.013,
+   "gaps_touched": 540
+  },
+  {
+   "range": "res.plan_fresh.thinker_sampler",
+   "overlap_ms": 32.1,
+   "share_of_gap_time": 0.012,
+   "gaps_touched": 167
+  },
+  {
+   "range": "res.plan_fresh.thinker_kv",
+   "overlap_ms": 31.0,
+   "share_of_gap_time": 0.012,
+   "gaps_touched": 121
+  },
+  {
+   "range": "engine.preprocess",
+   "overlap_ms": 28.8,
+   "share_of_gap_time": 0.011,
+   "gaps_touched": 605
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs37",
+   "overlap_ms": 27.1,
+   "share_of_gap_time": 0.01,
+   "gaps_touched": 12
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs33",
+   "overlap_ms": 24.8,
+   "share_of_gap_time": 0.01,
+   "gaps_touched": 9
+  },
+  {
+   "range": "engine.Thinker.thinker_mixed.bs49",
+   "overlap_ms": 24.7,
+   "share_of_gap_time": 0.01,
+   "gaps_touched": 12
+  }
+ ]
+}

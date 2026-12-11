@@ -14,6 +14,8 @@ metadata, and adds what the repo harness lacks for this campaign:
   images per point, so no measured request hits a prefix or encoder cache filled by an
   earlier request of the same server.
 - one JSONL line per request, and the saved text and FLAC audio for the quality checks.
+- a textonly workload: the text workload's questions without their images, to separate
+  the image path from the rest of a request.
 """
 
 from __future__ import annotations
@@ -97,7 +99,10 @@ class OmniChat(InferenceSystem):
         # the system text from benchmark.base.Qwen3Omni, sent as a plain string, which every
         # engine's chat template takes
         system = {"role": "system", "content": model.get_openai_system_message()["content"][0]["text"]}
-        user = _build_openai_user_message(req_input.prompt, "image", req_input)
+        if self.workload == "textonly":
+            user = {"role": "user", "content": req_input.prompt}
+        else:
+            user = _build_openai_user_message(req_input.prompt, "image", req_input)
         body = {
             "model": self.model_name,
             "messages": [system, user],
@@ -361,7 +366,7 @@ def main() -> None:
     ap.add_argument("--layout", required=True, help="human-readable layout, e.g. '2 GPU'")
     ap.add_argument("--layout-dir", required=True, help="raw/ subdirectory name, e.g. 2gpu")
     ap.add_argument("--gpus", type=int, required=True, help="every GPU the deployment holds")
-    ap.add_argument("--workload", required=True, choices=["speech", "text"])
+    ap.add_argument("--workload", required=True, choices=["speech", "text", "textonly"])
     ap.add_argument("--repeat", type=int, required=True)
     ap.add_argument("--url", required=True)
     ap.add_argument("--model-name", default="Qwen/Qwen3-Omni-30B-A3B-Instruct")
@@ -375,7 +380,7 @@ def main() -> None:
     ap.add_argument("--min-warmup", type=int, default=1)
     ap.add_argument("--max-tokens", type=int, default=256)
     args = ap.parse_args()
-    args.pool = args.pool or args.workload
+    args.pool = args.pool or ("text" if args.workload == "textonly" else args.workload)
     sys.exit(asyncio.run(main_async(args)))
 
 

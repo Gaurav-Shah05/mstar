@@ -1,0 +1,288 @@
+diff --git a/benchmark/request.py b/benchmark/request.py
+index 5b347a592..3a1957e34 100644
+--- a/benchmark/request.py
++++ b/benchmark/request.py
+@@ -105,6 +105,8 @@ class RequestMetrics:
+     output_text_tokens: int = 0
+     # Prompt-token count from `usage.prompt_tokens` when emitted by the server.
+     input_tokens: int = 0
++    # The exact output length the request asked for (ignore_eos with max_tokens), if any.
++    expected_text_tokens: Optional[int] = None
+ 
+     _output_modalities_recvd: list[str] = field(default_factory=list, repr=False)
+ 
+@@ -407,6 +409,8 @@ class AggregateMetrics:
+     audio_seconds_throughput: Optional[float] = None  # synthesized audio sec / wall_time
+     rtf: Optional[LatencyStats] = None  # per-request E2E / audio_duration
+     audio_duration_mean_s: Optional[float] = None  # mean synthesized audio duration
++    # succeeded requests that asked for an exact length and decoded another; None if none asked
++    off_length: Optional[int] = None
+ 
+     def __str__(self) -> str:
+         if not self.ttft:
+@@ -465,6 +469,8 @@ class AggregateMetrics:
+         if self.total_text_tokens > 0:
+             avg = f"{self.mean_text_tokens:.1f}" if self.mean_text_tokens is not None else "n/a"
+             tok_lines += f"Text tokens: {self.total_text_tokens} total ({avg} avg/req)\n"
++        if self.off_length is not None:
++            tok_lines += f"Off length: {self.off_length} requests decoded other than the max_tokens they forced\n"
+         if self.total_input_tokens > 0:
+             tok_lines += f"Prompt tokens: {self.total_input_tokens} total\n"
+         for modality, total_bytes in sorted(self.total_output_bytes.items()):
+@@ -565,6 +571,9 @@ def aggregate_metrics(
+     total_text_tokens = sum(r.output_text_tokens for r in succeeded)
+     text_token_counts = [r.output_text_tokens for r in succeeded if r.output_text_tokens > 0]
+     total_input_tokens = sum(r.input_tokens for r in succeeded)
++    # A server that ignored ignore_eos or max_tokens shows up here instead of in tok/s.
++    forced = [r for r in succeeded if r.expected_text_tokens is not None]
++    off_length = sum(r.output_text_tokens != r.expected_text_tokens for r in forced) if forced else None
+ 
+     # Per-request audio duration paired with the same request's E2E so RTF
+     # (E2E / audio_duration) is computed consistently across requests.
+@@ -609,6 +618,7 @@ def aggregate_metrics(
+         total_text_tokens=total_text_tokens,
+         mean_text_tokens=statistics.mean(text_token_counts) if text_token_counts else None,
+         total_input_tokens=total_input_tokens,
++        off_length=off_length,
+         request_throughput=request_throughput,
+         text_token_throughput=text_token_throughput,
+         audio_seconds_throughput=audio_seconds_throughput,
+diff --git a/benchmark/runner.py b/benchmark/runner.py
+index de520f61b..2381ee05f 100644
+--- a/benchmark/runner.py
++++ b/benchmark/runner.py
+@@ -289,6 +289,7 @@ class Benchmark:
+                 "text_token_throughput": agg.text_token_throughput,
+                 "total_text_tokens": agg.total_text_tokens,
+                 "mean_text_tokens": agg.mean_text_tokens,
++                "off_length": agg.off_length,
+                 "total_input_tokens": agg.total_input_tokens,
+                 "e2e_latency_s": _stats(agg.e2e_latency),
+                 "rtf": _stats(agg.rtf),
+@@ -500,6 +501,10 @@ class Benchmark:
+ 
+             wall_time = time.monotonic() - wall_start
+ 
++        for m in metrics:  # every firing mode sends request i as request_id i
++            kwargs = requests[m.request_id].model_kwargs
++            if kwargs.get("ignore_eos") and kwargs.get("max_tokens"):
++                m.expected_text_tokens = kwargs["max_tokens"]
+         agg = aggregate_metrics(
+             metrics,
+             wall_time=wall_time,
+diff --git a/configs/qwen3omni_colocated.yaml b/configs/qwen3omni_colocated.yaml
+index 1a855ff51..8aa0a9d40 100644
+--- a/configs/qwen3omni_colocated.yaml
++++ b/configs/qwen3omni_colocated.yaml
+@@ -1,12 +1,12 @@
+ model: "qwen3_omni"
+ max_seq_len: 32768
+ # The KV pools default to 2,048 pages. The Thinker's is 24 GiB at 12 MiB a page,
+-# and every node's weights on one 80 GB GPU leave about 12 GiB. At 256 Thinker
+-# pages the encoder and Thinker graphs no longer fit beside them; 176 leaves
+-# room for the Talker's graphs, 15 of the Thinker's 74 and some of the encoders'
+-# (at 80 GB). One request can use at most about 22K tokens of prompt and output,
+-# the whole pool, which all requests share: a request that can't fit gets a 400,
+-# and one with no output limit has its output cut to fit.
++# and every node's weights on one 80 GB GPU leave about 12 GiB. At 176 Thinker
++# pages about 2.5 GiB is left, less than the largest eager step (Code2Wav's,
++# 3.3 GiB) needs, so every node runs eager. One request can use at most about
++# 22K tokens of prompt and output, the whole pool, which all requests share: a
++# request that can't fit gets a 400, and one with no output limit has its output
++# cut to fit.
+ resources:
+   thinker_kv:
+     max_num_pages: 176
+diff --git a/docs/mintlify/models/qwen3-omni.mdx b/docs/mintlify/models/qwen3-omni.mdx
+index fa0a6fcfb..749eab39d 100644
+--- a/docs/mintlify/models/qwen3-omni.mdx
++++ b/docs/mintlify/models/qwen3-omni.mdx
+@@ -121,6 +121,7 @@ Request knobs go in `model_kwargs` on `/generate` and in `extra_body` on the Ope
+ | `model_kwargs.codec_chunk_schedule` | `[12, 13]` | The sizes of the first streamed audio chunks, in codec frames. The first holds 12 frames (0.96 s) and the second 13. After them, each chunk holds `codec_chunk_frames` (25) new frames. Code2Wav decodes each chunk with up to `codec_left_context_frames` (25) earlier frames as context. `[]` starts with a 25-frame chunk: first audio comes later, and the Talker needs less headroom over real time. |
+ | `resources.thinker_kv.max_num_pages`, `cpu_offload_pages` | per config | Thinker KV pool in 128-token pages, and host pages a full pool moves a request to. |
+ | `max_concurrent_requests` | unset | A full GPU pool moves a running request to the host pages. Where that can free nothing (no host pages, as in `large_kv`, or full ones), requests wait until they time out, so set the cap to the GPU pages over the pages of the longest request. For requests of up to 32k tokens: 8 for `large_kv`, 4 for the default, 2 for the H100 config. |
++| `model_kwargs.thinker_capture_batch_sizes` | `[1, 2, 4, 8, 16, 32, 64, 128]` | The Thinker's captured batch sizes for decode and prefill. The largest is how many requests the Thinker batches. A smaller one leaves graph memory and startup time to the other nodes on a shared GPU. |
+ | `prefill_token_buckets` | `{Thinker: {prefill_text: [128 ... 2048]}}` | The Thinker's captured text and audio prefill ladder. A longer step runs eagerly. See [Config reference](/reference/config). |
+ | `resources.vision_attn.flashinfer_backend`, `resources.audio_attn.flashinfer_backend` | unset | The encoders' FlashInfer kernel, such as `cutlass`. Unset, the GPU's kernel table or FlashInfer's own `auto` picks. |
+ 
+@@ -129,6 +130,7 @@ Request knobs go in `model_kwargs` on `/generate` and in `extra_body` on the Ope
+ ## Limits {#limits}
+ 
+ - `/v1/audio/speech` returns the audio of the model's spoken reply to `input`, not `input` read aloud. Use a TTS model to read text.
++- The Thinker batches at most 128 requests by default (`thinker_capture_batch_sizes`). Past that, requests queue.
+ - The Talker batches at most 32 requests. Past that, requests queue, and a request's playback can pause when the Talker falls below real time.
+ - An encoder step past its largest captured bucket (8192 vision patches, about one 1920x1080 image, or 4096 audio tokens) runs eagerly.
+ - A clip under 1 s is zero-padded to a full chunk before the encoder's convolutions, so its embeddings differ from Hugging Face's for a clip encoded alone.
+diff --git a/mstar/model/qwen3_omni/config.py b/mstar/model/qwen3_omni/config.py
+index 6e71a8207..eed06c54b 100644
+--- a/mstar/model/qwen3_omni/config.py
++++ b/mstar/model/qwen3_omni/config.py
+@@ -463,6 +463,11 @@ class Qwen3OmniModelConfig:
+     code_predictor: CodePredictorConfig = field(default_factory=CodePredictorConfig)
+     code2wav: Code2WavConfig = field(default_factory=Code2WavConfig)
+ 
++    # --- Serving ----------------------------------------------------------
++    # The Thinker's decode and prefill capture ladder, whose top is its batch
++    # cap (``model_kwargs.thinker_capture_batch_sizes``); None for the default.
++    thinker_capture_batch_sizes: list[int] | None = None
++
+     def __post_init__(self) -> None:
+         # Sanity check: all codec special token IDs must be < the Talker's
+         # codec_embedding vocab size (talker_text.vocab_size, typically 3072).
+diff --git a/mstar/model/qwen3_omni/qwen3_omni_model.py b/mstar/model/qwen3_omni/qwen3_omni_model.py
+index 5704bf51e..23a49eaac 100644
+--- a/mstar/model/qwen3_omni/qwen3_omni_model.py
++++ b/mstar/model/qwen3_omni/qwen3_omni_model.py
+@@ -109,7 +109,7 @@ from mstar.model.qwen3_omni.config import (
+ from mstar.model.qwen3_omni.video_reader import header_charged, install_budgeted_readers
+ from mstar.model.rebuild import RebuildPolicy
+ from mstar.model.submodule_base import ChunkingPolicy, NodeSubmodule
+-from mstar.model.utils import Operation, TextOutput, WeightConverter, load_generation_defaults
++from mstar.model.utils import Operation, TextOutput, WeightConverter, capture_ladder, load_generation_defaults
+ from mstar.streaming.chunk_policy import FixedChunkPolicy
+ from mstar.streaming.topology import (
+     Connection,
+@@ -282,6 +282,9 @@ class Qwen3OmniModel(Model):
+         self.config = Qwen3OmniModelConfig.from_pretrained(local_dir)
+         self.local_dir = local_dir
+         apply_code2wav_serving_overrides(self.config.code2wav, kwargs)
++        if "thinker_capture_batch_sizes" in kwargs:
++            self.config.thinker_capture_batch_sizes = sorted(capture_ladder(
++                "thinker_capture_batch_sizes", kwargs["thinker_capture_batch_sizes"]))
+ 
+         # Tokenizer (Thinker uses a Qwen-family tokenizer). Qwen3-Omni is native
+         # in transformers, so no loader here runs code from the checkpoint repo.
+diff --git a/mstar/model/qwen3_omni/submodules.py b/mstar/model/qwen3_omni/submodules.py
+index cf6eeabf4..106372b98 100644
+--- a/mstar/model/qwen3_omni/submodules.py
++++ b/mstar/model/qwen3_omni/submodules.py
+@@ -929,20 +929,25 @@ class ThinkerSubmodule(ARNodeSubmodule):
+ 
+     # A deployment sets its own with the serving config's `prefill_token_buckets`.
+     PREFILL_TOKEN_BUCKETS = [128, 256, 512, 1024, 2048]
+-    # past 4 for thinker_mixed, whose decode rows ride in these captures
+-    PREFILL_CAPTURE_BATCH_SIZES = [1, 2, 4, 8, 16, 32]
++    # The largest bucket of each ladder is the scheduler's batch cap for the
++    # walks it replays (`Engine.get_max_batch_size`), so the decode, prefill and
++    # vision ladders end at the same size: a mixed step carries the decode rows.
++    # A deployment sets its own with `model_kwargs.thinker_capture_batch_sizes`.
++    CAPTURE_BATCH_SIZES = [1, 2, 4, 8, 16, 32, 64, 128]
+ 
+     # prefill_vision buckets are larger than text/audio because video
+     # produces many vision tokens per request
+     PREFILL_VISION_TOKEN_BUCKETS = [128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+-    # coarse batch buckets, padded host-side; past 1 for mixed steps
+-    PREFILL_VISION_CAPTURE_BATCH_SIZES = [1, 4, 16, 32]
++    # the rungs of the ladder the vision captures keep, padded host-side
++    VISION_CAPTURE_RUNGS = frozenset({1, 4, 16, 32, 64, 128})
+     DEEPSTACK_KEY = "deepstack"
+ 
+     def get_accelerator_graph_configs(
+         self, device: torch.device, tp_world_size: int = 1,
+     ) -> list[AcceleratorGraphConfig]:
+         vision_input = functools.partial(self._vision_capture_input, device)
++        batch_sizes = self.config.thinker_capture_batch_sizes or self.CAPTURE_BATCH_SIZES
++        vision_batch_sizes = [b for b in batch_sizes if b in self.VISION_CAPTURE_RUNGS or b == batch_sizes[-1]]
+         return [
+             *(BatchedAcceleratorGraphConfig(
+                 capture_graph_walk=walk,
+@@ -951,7 +956,7 @@ class ThinkerSubmodule(ARNodeSubmodule):
+                     input_seq_len=1,
+                     input_ids=torch.zeros((1,), dtype=torch.long, device=device),
+                 ),
+-                capture_batch_sizes=[1, 2, 4, 8, 16, 32],
++                capture_batch_sizes=batch_sizes,
+             ) for walk in (THINKER_TEXT_DECODE, "thinker_decode")),
+             PackedAcceleratorGraphConfig(
+                 capture_graph_walk="prefill_text",
+@@ -974,7 +979,7 @@ class ThinkerSubmodule(ARNodeSubmodule):
+                     }
+                 ),
+                 capture_token_lengths=self.PREFILL_TOKEN_BUCKETS,
+-                capture_batch_sizes=self.PREFILL_CAPTURE_BATCH_SIZES,
++                capture_batch_sizes=batch_sizes,
+             ),
+             # any step holding a vision row: the packed forward plus deepstack
+             PackedAcceleratorGraphConfig(
+@@ -982,7 +987,7 @@ class ThinkerSubmodule(ARNodeSubmodule):
+                 replay_graph_walks=["prefill_vision", THINKER_MIXED],
+                 additional_key_info=self.DEEPSTACK_KEY,
+                 capture_token_lengths=self.PREFILL_VISION_TOKEN_BUCKETS,
+-                capture_batch_sizes=self.PREFILL_VISION_CAPTURE_BATCH_SIZES,
++                capture_batch_sizes=vision_batch_sizes,
+                 make_node_input=vision_input,
+             ),
+         ]
+diff --git a/test/modular/test_benchmark_request.py b/test/modular/test_benchmark_request.py
+index f4201d2e0..961f86d7f 100644
+--- a/test/modular/test_benchmark_request.py
++++ b/test/modular/test_benchmark_request.py
+@@ -96,6 +96,15 @@ def test_a_failed_request_counts_in_no_figure():
+     assert (agg.total_text_tokens, agg.total_input_tokens, agg.text_token_throughput) == (10, 10, 10.0)
+ 
+ 
++def test_off_length_counts_the_requests_that_missed_their_forced_length():
++    """A server that ignored ignore_eos or max_tokens shows up in off_length, not in tok/s."""
++    forced = [_metrics(i, ok=True, ttft=0.1, tokens=n) for i, n in enumerate((256, 255, 256))]
++    for m in forced:
++        m.expected_text_tokens = 256
++    assert aggregate_metrics(forced, wall_time=1.0).off_length == 1
++    assert aggregate_metrics([_metrics(0, ok=True, ttft=0.1, tokens=3)], wall_time=1.0).off_length is None
++
++
+ def test_an_audio_chunk_with_completion_tokens_zero_keeps_the_text_count():
+     """vllm-omni and sglang-omni send completion_tokens=0 on audio chunks (#1045)."""
+     m = RequestMetrics(request_id=0, type=RequestType.T2S)
+diff --git a/test/modular/test_qwen3_omni_text_decode.py b/test/modular/test_qwen3_omni_text_decode.py
+index 76792737a..faf5e8a58 100644
+--- a/test/modular/test_qwen3_omni_text_decode.py
++++ b/test/modular/test_qwen3_omni_text_decode.py
+@@ -242,15 +242,34 @@ def test_a_routed_decode_row_is_its_token_and_nothing_else(thinker, walk, token)
+     assert row.input_embeds is None and row.custom_pos_ids is None, "the graph builds both"
+ 
+ 
+-def test_both_decode_captures_take_ids():
++def _capture_configs(batch_sizes=None):
+     thinker = ThinkerSubmodule(_Body(), SimpleNamespace(
+         im_end_token_id=EOS, thinker_head_dim=128, thinker_hidden_size=HIDDEN,
+         thinker_text=SimpleNamespace(rope_theta=1e6),
+         vision=SimpleNamespace(deepstack_visual_indexes=[]),
++        thinker_capture_batch_sizes=batch_sizes,
+     ))
+-    configs = {
++    return {
+         config.capture_graph_walk: config for config in thinker.get_accelerator_graph_configs(torch.device("cpu"))
+     }
++
++
++@pytest.mark.parametrize("batch_sizes,vision", [
++    (None, [1, 4, 16, 32, 64, 128]),
++    ([1, 2, 4, 8, 24], [1, 4, 24]),
++])
++def test_every_ladder_ends_at_the_deployments_batch_cap(batch_sizes, vision):
++    """The top of each ladder is the batch cap of the walks it replays, and a
++    mixed step replays the prefill or vision captures with its decode rows."""
++    configs = _capture_configs(batch_sizes)
++    ladder = batch_sizes or ThinkerSubmodule.CAPTURE_BATCH_SIZES
++    for walk in (*DECODE_WALKS, "prefill_text"):
++        assert configs[walk].capture_batch_sizes == ladder
++    assert configs["prefill_vision"].capture_batch_sizes == vision
++
++
++def test_both_decode_captures_take_ids():
++    configs = _capture_configs()
+     for walk in DECODE_WALKS:
+         row = configs[walk].single_request_inputs
+         assert row.input_ids.shape == (1,) and row.input_embeds is None and row.custom_pos_ids is None
+diff --git a/test/modular/test_qwen3omni_vision_mixed.py b/test/modular/test_qwen3omni_vision_mixed.py
+index 3af09e61b..899beeddc 100644
+--- a/test/modular/test_qwen3omni_vision_mixed.py
++++ b/test/modular/test_qwen3omni_vision_mixed.py
+@@ -19,6 +19,7 @@ def thinker():
+     thinker = object.__new__(ThinkerSubmodule)
+     thinker.__dict__["config"] = SimpleNamespace(
+         vision=SimpleNamespace(deepstack_visual_indexes=[1, 2]), thinker_hidden_size=HIDDEN,
++        thinker_capture_batch_sizes=None,
+     )
+     return thinker
+ 

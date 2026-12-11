@@ -1,0 +1,21 @@
+model: "qwen3_omni"
+max_seq_len: 32768
+# The Thinker at TP2 on two GPUs, with the encoders, Talker and Code2Wav on rank 0
+# beside the Thinker's first rank. qwen3omni_thinker_tp2.yaml gives the Talker and
+# Code2Wav a third GPU.
+node_groups:
+  - node_names: [Thinker]
+    ranks: [0, 1]
+    tp_size: 2
+
+  - node_names: [audio_encoder, vision_encoder]
+    ranks: [0]
+
+  - node_names: [Talker]
+    ranks: [0]
+
+  - node_names: [Code2Wav]
+    ranks: [0]
+
+# x1211: the batch cap vLLM gets with --max-num-seqs 128.
+max_concurrent_requests: 128

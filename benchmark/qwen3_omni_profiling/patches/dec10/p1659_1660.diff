@@ -1,0 +1,406 @@
+diff --git a/benchmark/qwen3_omni/t2t_bench.py b/benchmark/qwen3_omni/t2t_bench.py
+new file mode 100644
+index 000000000..a5a8e617f
+--- /dev/null
++++ b/benchmark/qwen3_omni/t2t_bench.py
+@@ -0,0 +1,154 @@
++"""Qwen3-Omni text-to-text over OpenAI chat: one client for M* and vllm-omni alike.
++
++Closed loop at a fixed concurrency: each worker sends its next request when its last
++one finishes. Every request is greedy, text out only, and asks for exactly
++``--output-len`` tokens with ``ignore_eos``; the count per request comes from the
++engine's ``usage`` where it reports one, else from the streamed deltas (one per token
++on both engines). ``off_length`` counts requests whose output was not that length,
++so a run where an engine ignored ``ignore_eos`` or ``max_tokens`` is visible; its
++tok/s does not compare.
++
++usage: python benchmark/qwen3_omni/t2t_bench.py --url http://127.0.0.1:8100 --model qwen3_omni \
++    --concurrency 64 --requests 512 --out results.jsonl
++"""
++
++from __future__ import annotations
++
++import argparse
++import asyncio
++import json
++import os
++import statistics
++import time
++from dataclasses import asdict, dataclass, field
++
++import aiohttp
++
++REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
++
++
++@dataclass
++class Result:
++    ttft: float
++    latency: float
++    tokens: int
++    itl: float | None
++    ok: bool
++    error: str = ""
++
++
++@dataclass
++class Summary:
++    label: str
++    concurrency: int
++    requests: int
++    failed: int
++    off_length: int
++    min_output_tokens: int
++    max_output_tokens: int
++    wall_s: float
++    output_tok_s: float
++    req_s: float
++    ttft_ms: dict = field(default_factory=dict)
++    itl_ms: dict = field(default_factory=dict)
++    latency_s: dict = field(default_factory=dict)
++
++
++def _stats(xs: list[float], scale: float = 1.0) -> dict:
++    if not xs:
++        return {}
++    xs = sorted(x * scale for x in xs)
++    pick = lambda q: xs[min(len(xs) - 1, int(q * len(xs)))]  # noqa: E731
++    return {"mean": round(statistics.fmean(xs), 2), "p50": round(pick(0.5), 2), "p90": round(pick(0.9), 2),
++            "p99": round(pick(0.99), 2)}
++
++
++def _texts(n: int) -> list[str]:
++    path = os.path.join(REPO, "benchmark/assets/simple_text_queries.txt")
++    lines = [line.strip() for line in open(path) if line.strip()]
++    return [lines[i % len(lines)] for i in range(n)]
++
++
++async def one(session, url: str, model: str, text: str, max_tokens: int) -> Result:
++    body = {"model": model, "messages": [{"role": "user", "content": text}], "modalities": ["text"],
++            "temperature": 0.0, "max_tokens": max_tokens, "ignore_eos": True, "stream": True,
++            "stream_options": {"include_usage": True}}
++    start = time.perf_counter()
++    first, reported, chunks = None, None, 0
++    try:
++        async with session.post(f"{url}/v1/chat/completions", json=body) as r:
++            if r.status != 200:
++                return Result(0, 0, 0, None, False, f"{r.status}: {(await r.text())[:200]}")
++            async for raw in r.content:
++                line = raw.strip()
++                if not line.startswith(b"data: ") or line == b"data: [DONE]":
++                    continue
++                chunk = json.loads(line[6:])
++                if chunk.get("usage"):
++                    reported = chunk["usage"].get("completion_tokens") or reported
++                for choice in chunk.get("choices", []):
++                    if choice.get("delta", {}).get("content"):
++                        first = first or time.perf_counter()
++                        chunks += 1
++    except Exception as e:  # noqa: BLE001
++        return Result(0, 0, 0, None, False, repr(e))
++    end = time.perf_counter()
++    tokens = reported if reported is not None else chunks
++    first = first or end
++    itl = (end - first) / (tokens - 1) if tokens > 1 else None
++    return Result(first - start, end - start, tokens, itl, True)
++
++
++async def run(args) -> Summary:
++    texts = _texts(args.requests + args.warmup)
++    timeout = aiohttp.ClientTimeout(total=3600)
++    async with aiohttp.ClientSession(timeout=timeout, connector=aiohttp.TCPConnector(limit=0)) as session:
++        async def drain(items):
++            queue = list(items)
++            results: list[Result] = []
++
++            async def worker():
++                while queue:
++                    results.append(await one(session, args.url, args.model, queue.pop(0), args.output_len))
++            await asyncio.gather(*(worker() for _ in range(args.concurrency)))
++            return results
++
++        await drain(texts[: args.warmup])
++        start = time.perf_counter()
++        results = await drain(texts[args.warmup:])
++        wall = time.perf_counter() - start
++    ok = [r for r in results if r.ok]
++    errors = sorted({r.error for r in results if not r.ok})
++    if errors:
++        print("errors:", errors[:3])
++    tokens = [r.tokens for r in ok] or [0]
++    return Summary(
++        label=args.label, concurrency=args.concurrency, requests=len(results), failed=len(results) - len(ok),
++        off_length=sum(1 for r in ok if r.tokens != args.output_len),
++        min_output_tokens=min(tokens), max_output_tokens=max(tokens), wall_s=round(wall, 2),
++        output_tok_s=round(sum(r.tokens for r in ok) / wall, 1), req_s=round(len(ok) / wall, 3),
++        ttft_ms=_stats([r.ttft for r in ok], 1000), itl_ms=_stats([r.itl for r in ok if r.itl], 1000),
++        latency_s=_stats([r.latency for r in ok]),
++    )
++
++
++def main():
++    p = argparse.ArgumentParser()
++    p.add_argument("--url", required=True)
++    p.add_argument("--model", required=True, help="the served model's name")
++    p.add_argument("--label", default="")
++    p.add_argument("--concurrency", type=int, default=8)
++    p.add_argument("--requests", type=int, default=64)
++    p.add_argument("--warmup", type=int, default=16)
++    p.add_argument("--output-len", type=int, default=256)
++    p.add_argument("--out")
++    args = p.parse_args()
++    summary = asyncio.run(run(args))
++    print(json.dumps(asdict(summary)))
++    if args.out:
++        with open(args.out, "a") as f:
++            f.write(json.dumps(asdict(summary)) + "\n")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/docs/mintlify/models/qwen3-omni.mdx b/docs/mintlify/models/qwen3-omni.mdx
+index 3aca2eabc..6ff19232b 100644
+--- a/docs/mintlify/models/qwen3-omni.mdx
++++ b/docs/mintlify/models/qwen3-omni.mdx
+@@ -110,6 +110,7 @@ Deployment keys in the YAML:
+ ## Limits {#limits}
+ 
+ - `/v1/audio/speech` returns the audio of the model's spoken reply to `input`, not `input` read aloud. Use a TTS model to read text.
++- The Thinker batches at most 128 requests. Past that, requests queue.
+ - The Talker batches at most 32 requests. Past that, requests queue, and a request's playback can pause when the Talker falls below real time.
+ - An encoder step past its largest captured bucket (8192 vision patches, about one 1920x1080 image, or 4096 audio tokens) runs eagerly.
+ - A clip under 1 s is zero-padded to a full chunk before the encoder's convolutions, so its embeddings differ from Hugging Face's for a clip encoded alone.
+diff --git a/mstar/distributed/communication.py b/mstar/distributed/communication.py
+index 272f7f6bd..e9af6b7c9 100644
+--- a/mstar/distributed/communication.py
++++ b/mstar/distributed/communication.py
+@@ -78,7 +78,13 @@ def _barrier(group: dist.ProcessGroup | None = None) -> None:
+ 
+ 
+ def _rms_norm(r: torch.Tensor, weight: torch.Tensor, eps: float, weight_bias: float) -> torch.Tensor:
+-    """The fused kernel's norm, unfused: fp32, scaling by ``weight + weight_bias``."""
++    """The fused kernel's norm, unfused: fp32, scaling by ``weight + weight_bias``.
++    The kernel takes half precision only, so other dtypes get the unsharded
++    ``RMSNorm``'s numerics, and a TP layer stack matches a single-rank one."""
++    if weight_bias == 0 and r.dtype not in (torch.float16, torch.bfloat16):
++        from mstar.engine.resources.rms_norm.rms_norm import run_rms_norm
++
++        return run_rms_norm(r, weight, eps)
+     v = r.float()
+     v = v * torch.rsqrt(v.pow(2).mean(-1, keepdim=True) + eps)
+     return (v * (weight.float() + weight_bias)).to(r.dtype)
+diff --git a/mstar/model/components/moe.py b/mstar/model/components/moe.py
+index f4b3016ff..bc02c032f 100644
+--- a/mstar/model/components/moe.py
++++ b/mstar/model/components/moe.py
+@@ -745,6 +745,10 @@ class ParallelSparseMoeBlock(nn.Module):
+     ``token_valid`` (``(tokens,)`` bool) marks padding rows False; they skip every
+     routed-expert GEMM.
+ 
++    ``reduce_results`` False skips the all-reduce and returns this rank's partial sum,
++    for a caller that reduces it in a fused kernel; a shared expert must then return
++    its partial too.
++
+     ``track_expert_load`` (EP only, off by default, CUDA-graph safe) accumulates
+     per-expert slot counts of the valid rows in the ``expert_load`` buffer; read and
+     reset it with :meth:`pop_expert_load`.
+@@ -772,6 +776,7 @@ class ParallelSparseMoeBlock(nn.Module):
+         self.num_experts_per_tok = num_experts_per_tok
+         self.moe_intermediate_size = moe_intermediate_size
+         self.expert_parallel = expert_parallel
++        self.reduce_results = True
+ 
+         self.gate = router if router is not None else TopKRouter(
+             hidden_size=hidden_size,
+@@ -840,7 +845,7 @@ class ParallelSparseMoeBlock(nn.Module):
+                 self.comm_group, routing_weights, selected_experts,
+             )
+         out = self.experts(flat, routing_weights, selected_experts, token_valid=token_valid, alignment=alignment)
+-        if self.comm_group.world_size > 1:
++        if self.comm_group.world_size > 1 and self.reduce_results:
+             out = self.comm_group.all_reduce(out)
+         if shared is not None:
+             out = out + torch.sigmoid(self.shared_expert_gate(flat)) * shared
+diff --git a/mstar/model/qwen3_omni/components/thinker.py b/mstar/model/qwen3_omni/components/thinker.py
+index 79bd9116d..1728c625a 100644
+--- a/mstar/model/qwen3_omni/components/thinker.py
++++ b/mstar/model/qwen3_omni/components/thinker.py
+@@ -160,6 +160,17 @@ class Qwen3OmniThinkerLayer(nn.Module):
+                 activation="silu",
+                 comm_group=comm_group,
+             )
++        # Under TP, attention and the MLP return partial sums, which the next norm
++        # all-reduces in its fused add + RMSNorm.
++        self.norm_group = comm_group if comm_group is not None and comm_group.world_size > 1 else None
++        if self.norm_group is not None:
++            self.self_attn.o_proj.reduce_results = False
++            if use_moe:
++                # EP's experts must sum over the group the norm reduces over
++                assert self.mlp.comm_group is comm_group
++                self.mlp.reduce_results = False
++            else:
++                self.mlp.down_proj.reduce_results = False
+ 
+     def forward(
+         self,
+@@ -169,27 +180,28 @@ class Qwen3OmniThinkerLayer(nn.Module):
+         mrope_section: Optional[list[int]] = None,
+         token_valid: Optional[torch.Tensor] = None,
+     ) -> Tuple[torch.Tensor, torch.Tensor]:
+-        """One layer with its residual adds deferred into the next norm (FlashInfer's
+-        fused add + RMSNorm, in place).
++        """The layer after its input norm, with its residual adds deferred into the
++        next norm (FlashInfer's fused add + RMSNorm, in place).
+ 
+         Args:
+-            hidden_states: [tokens, hidden_size], the previous layer's MLP output,
+-                or the layer input when ``residual`` is None.
+-            residual: [tokens, hidden_size], the residual stream before that output.
++            hidden_states: [tokens, hidden_size], the input norm's output.
++            residual: [tokens, hidden_size], the residual stream entering the layer.
+             cos_sin_3d: (cos, sin) for 3D MRoPE, each [tokens, head_dim].
+             mrope_section: section sizes for interleaved 3D MRoPE.
+             token_valid: [tokens] bool; False rows are padding the MoE skips.
+ 
+         Returns:
+-            (this layer's MLP output, the residual stream before it)
++            (this layer's MLP output, the residual stream before it); under TP the
++            output is this rank's partial sum
+         """
+-        hidden_states, residual = self.input_layernorm.forward_residual(hidden_states, residual)
+         hidden_states = self.self_attn(
+             hidden_states,
+             cos_sin_3d=cos_sin_3d,
+             mrope_section=mrope_section,
+         )
+-        hidden_states, residual = self.post_attention_layernorm.forward_residual(hidden_states, residual)
++        hidden_states, residual = self.post_attention_layernorm.forward_residual(
++            hidden_states, residual, self.norm_group,
++        )
+         if token_valid is not None and self.is_moe:
+             return self.mlp(hidden_states, token_valid=token_valid), residual
+         return self.mlp(hidden_states), residual
+@@ -210,6 +222,7 @@ class Qwen3OmniThinkerTextModel(nn.Module):
+             for i in range(tc.num_hidden_layers)
+         ])
+         self.norm = RMSNorm(tc.hidden_size, eps=tc.rms_norm_eps)
++        self.norm_group = self.layers[0].norm_group if len(self.layers) else None
+ 
+ 
+ class Qwen3OmniThinkerModel(MoeParallelMixin, nn.Module):
+@@ -314,10 +327,20 @@ class Qwen3OmniThinkerModel(MoeParallelMixin, nn.Module):
+             cos_sin_3d = None if cos is None else (cos, sin)
+             deepstack_visual_embeds = deepstack or None
+ 
++        # The Talker takes transformers' hidden_states[accept_hidden_layer]: index 0 is
++        # the embeds, so index k is the stream entering layer k
++        accept = self.accept_hidden_layer if keep_states else -1
++        group = self.model.norm_group
+         residual = None
+         for layer_idx, decoder_layer in enumerate(self.model.layers):
+             no_cursor(layer_idx, decoder_layer.self_attn)
+-            # a layer's output is ``residual + hidden_states``
++            # a layer's output is ``residual + hidden_states``, reduced over ``group``
++            hidden_states, residual = decoder_layer.input_layernorm.forward_residual(
++                hidden_states, residual, group,
++            )
++            if layer_idx == accept:
++                # later norms update the stream in place
++                layer_n_hidden = residual.clone()
+             hidden_states, residual = decoder_layer(
+                 hidden_states,
+                 residual,
+@@ -326,20 +349,17 @@ class Qwen3OmniThinkerModel(MoeParallelMixin, nn.Module):
+                 token_valid=token_valid,
+             )
+ 
+-            # add visual features to the hidden states of first several layers
++            # add visual features to the stream leaving the first several layers
+             if deepstack_visual_embeds is not None and layer_idx in range(len(deepstack_visual_embeds)):
+-                hidden_states = self._deepstack_process(
+-                    hidden_states,
++                residual = self._deepstack_process(
++                    residual,
+                     deepstack_visual_embeds[layer_idx],
+                 )
+ 
+-            # The Talker takes transformers' hidden_states[accept_hidden_layer]: index 0 is
+-            # the embeds, so index k is the stream leaving layer k - 1
+-            if keep_states and layer_idx == self.accept_hidden_layer - 1:
+-                layer_n_hidden = residual + hidden_states
+-
+         # Final layer norm
+-        hidden_states, _ = self.model.norm.forward_residual(hidden_states, residual)
++        hidden_states, residual = self.model.norm.forward_residual(hidden_states, residual, group)
++        if accept == self.num_layers:
++            layer_n_hidden = residual
+         if shard is not None:
+             # the head, sampling and the Talker's states read every token
+             hidden_states, layer_n_hidden = gather(shard, hidden_states, layer_n_hidden)
+diff --git a/mstar/model/qwen3_omni/qwen3_omni_model.py b/mstar/model/qwen3_omni/qwen3_omni_model.py
+index 5704bf51e..ef72f4daa 100644
+--- a/mstar/model/qwen3_omni/qwen3_omni_model.py
++++ b/mstar/model/qwen3_omni/qwen3_omni_model.py
+@@ -1343,7 +1343,12 @@ class Qwen3OmniModel(Model):
+         weights = ((k.removeprefix(rules.prefix), v) for k, v in weights)
+         rules.load(thinker_model, weights)
+         thinker_model.eval()
+-
++        if tp_group is not None and tp_group.world_size > 1:
++            # the layers' norms reduce their partial sums in one fused kernel;
++            # collective, and every rank builds the node here
++            tp_group.init_allreduce_fusion(
++                self.config.thinker_text.hidden_size, thinker_model.lm_head.weight.dtype,
++            )
+ 
+         from mstar.model.qwen3_omni.submodules import ThinkerSubmodule
+         return ThinkerSubmodule(thinker_model=thinker_model, config=self.config)
+diff --git a/mstar/model/qwen3_omni/submodules.py b/mstar/model/qwen3_omni/submodules.py
+index cf6eeabf4..79d3e16cb 100644
+--- a/mstar/model/qwen3_omni/submodules.py
++++ b/mstar/model/qwen3_omni/submodules.py
+@@ -929,14 +929,18 @@ class ThinkerSubmodule(ARNodeSubmodule):
+ 
+     # A deployment sets its own with the serving config's `prefill_token_buckets`.
+     PREFILL_TOKEN_BUCKETS = [128, 256, 512, 1024, 2048]
++    # The largest bucket of each ladder is the scheduler's batch cap for the
++    # walks it replays (`Engine.get_max_batch_size`), so the three reach the
++    # same size: a mixed step carries the decode rows.
++    DECODE_CAPTURE_BATCH_SIZES = [1, 2, 4, 8, 16, 32, 64, 128]
+     # past 4 for thinker_mixed, whose decode rows ride in these captures
+-    PREFILL_CAPTURE_BATCH_SIZES = [1, 2, 4, 8, 16, 32]
++    PREFILL_CAPTURE_BATCH_SIZES = [1, 2, 4, 8, 16, 32, 64, 128]
+ 
+     # prefill_vision buckets are larger than text/audio because video
+     # produces many vision tokens per request
+     PREFILL_VISION_TOKEN_BUCKETS = [128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+     # coarse batch buckets, padded host-side; past 1 for mixed steps
+-    PREFILL_VISION_CAPTURE_BATCH_SIZES = [1, 4, 16, 32]
++    PREFILL_VISION_CAPTURE_BATCH_SIZES = [1, 4, 16, 32, 64, 128]
+     DEEPSTACK_KEY = "deepstack"
+ 
+     def get_accelerator_graph_configs(
+@@ -951,7 +955,7 @@ class ThinkerSubmodule(ARNodeSubmodule):
+                     input_seq_len=1,
+                     input_ids=torch.zeros((1,), dtype=torch.long, device=device),
+                 ),
+-                capture_batch_sizes=[1, 2, 4, 8, 16, 32],
++                capture_batch_sizes=self.DECODE_CAPTURE_BATCH_SIZES,
+             ) for walk in (THINKER_TEXT_DECODE, "thinker_decode")),
+             PackedAcceleratorGraphConfig(
+                 capture_graph_walk="prefill_text",
+diff --git a/test/modular/test_qwen3omni_thinker_moe_parallel.py b/test/modular/test_qwen3omni_thinker_moe_parallel.py
+index 601e1bc73..07349ea39 100644
+--- a/test/modular/test_qwen3omni_thinker_moe_parallel.py
++++ b/test/modular/test_qwen3omni_thinker_moe_parallel.py
+@@ -258,8 +258,8 @@ def test_the_talker_takes_the_stream_entering_its_accept_layer():
+     entering = []
+ 
+     def record(module, args):
+-        hidden_states, residual = args  # the layer's input stream is their sum
+-        entering.append(hidden_states + residual)
++        _, residual = args  # the input norm's output and the stream it normed
++        entering.append(residual.clone())
+ 
+     model.model.layers[2].register_forward_pre_hook(record)
+ 
